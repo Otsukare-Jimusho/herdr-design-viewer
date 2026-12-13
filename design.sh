@@ -454,7 +454,12 @@ start_design() {
 start_background() {  # action project mode finish
     local a=("$SCRIPT_PATH" "$1" --label "$LABEL" --mode "${3:-direct}" --finish "${4:-keep}")
     [ -n "$2" ] && a+=(--project "$2")
-    perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' bash "${a[@]}" </dev/null >/dev/null 2>&1 &
+    # The popup's terminal closes as soon as this script exits, and its SIGHUP would kill the
+    # job before setsid() detaches it. Ignore HUP before forking (children inherit it), detach
+    # into a new session, and give the job a moment to get there before the popup goes away.
+    trap '' HUP
+    nohup perl -MPOSIX -e '$SIG{HUP} = "IGNORE"; POSIX::setsid(); exec @ARGV or die' bash "${a[@]}" </dev/null >/dev/null 2>&1 &
+    sleep 1
 }
 
 # Sets REPLY_PROJECT to a project root, '' for Enter, '!x' for an allowed letter. Returns 1 to cancel.
