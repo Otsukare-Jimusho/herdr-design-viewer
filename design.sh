@@ -388,17 +388,17 @@ stop_design() {  # finish
             note 'Design viewer stopped' "kept branch $branch · $(sget .worktree)" ;;
         commit)
             save_design_commit 2>"$STATE_DIR/err"; r=$?
-            if [ $r -eq 2 ]; then err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return; fi
+            if [ $r -eq 2 ]; then err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return 1; fi
             if [ $r -eq 0 ]; then msg="committed to $branch · worktree kept"; else msg="no changes · kept $branch"; fi
             note 'Design viewer stopped' "$msg" ;;
         merge)
             save_design_commit 2>"$STATE_DIR/err"
-            if [ $? -eq 2 ]; then err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return; fi
+            if [ $? -eq 2 ]; then err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return 1; fi
             if ! r="$(merge_design_branch 2>"$STATE_DIR/err")"; then
-                err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return
+                err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return 1
             fi
             if ! remove_design_worktree delete 2>"$STATE_DIR/err"; then
-                err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return
+                err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return 1
             fi
             if [ "$r" = merged ]; then
                 into="$(git -C "$(sget .top)" branch --show-current)"
@@ -409,7 +409,7 @@ stop_design() {  # finish
             clear_session; return ;;
         discard)
             if ! remove_design_worktree delete 2>"$STATE_DIR/err"; then
-                err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return
+                err="$(cat "$STATE_DIR/err")"; mark_stopped; note 'Design viewer: finish failed' "$err"; return 1
             fi
             note 'Design viewer: discarded' "deleted $branch and its worktree"
             clear_session; return ;;
@@ -423,13 +423,13 @@ start_design() {
     local from root name session where
     if [ -n "$PROJECT" ]; then from="$PROJECT"; else from="$(start_folder)"; fi
     if ! root="$(find_project_root "$from")"; then
-        note 'Design viewer not started' "no project with a package.json found from: $from"; return
+        note 'Design viewer not started' "no project with a package.json found from: $from"; return 1
     fi
     name="$(basename "$root")"
     if [ "$MODE" = branch ]; then
         note "Design viewer: $name" 'creating a design branch (worktree)'
         if ! session="$(new_design_worktree "$root" 2>"$STATE_DIR/err")"; then
-            note 'Design viewer failed to start' "$(cat "$STATE_DIR/err")"; return
+            note 'Design viewer failed to start' "$(cat "$STATE_DIR/err")"; return 1
         fi
         where="branch $(jq -r .branch <<<"$session")"
     else
@@ -445,7 +445,7 @@ start_design() {
         add_recent "$root"
         note "Design viewer ready: $name" "$where · $(viewer_url) · Option+D for pick mode"
     else
-        note 'Design viewer failed to start' "log: $LOG"
+        note 'Design viewer failed to start' "log: $LOG"; return 1
     fi
 }
 
