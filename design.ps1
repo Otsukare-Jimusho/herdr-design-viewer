@@ -199,11 +199,18 @@ function Start-Design {
 }
 
 # ---------------- popup ----------------
-# Run this script again, detached, so the popup can close right away.
-function Start-Background([string]$act, [string]$proj, [string]$mode = 'direct', [string]$finish = 'keep') {
-    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Action', $act, '-Label', $Label, '-Mode', $mode, '-Finish', $finish)
-    if ($proj) { $a += @('-Project', "`"$proj`"") }
-    Start-Process powershell -WindowStyle Hidden -ArgumentList $a
+# Run the chosen action right here in the popup, which closes when it is done. herdr's plugin
+# rules say a plugin must stop its detached processes before its command or pane exits, so the
+# job is not handed to a background process. Closing the popup early cancels the job.
+function Invoke-Job([string]$act, [string]$proj, [string]$mode = 'direct', [string]$finish = 'keep') {
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Action', $act, '-Label', $Label, '-Mode', $mode, '-Finish', $finish)
+    if ($proj) { $a += @('-Project', $proj) }
+    Write-Host '  (this popup closes when it is done; closing it early cancels)'
+    Write-Host ''
+    & powershell @a
+    $ok = ($LASTEXITCODE -eq 0)
+    Write-Host ''
+    if ($ok) { Start-Sleep -Milliseconds 1500 } else { Write-Host -NoNewline '  Press Enter to close. '; [void][Console]::ReadLine() }
 }
 
 # Returns a project root, '' for Enter, '!x' for an allowed letter, or $null to cancel.
@@ -279,14 +286,14 @@ function Invoke-Pick {
         if ($null -eq $choice) { return }
         $finish = switch ($choice) { '' { 'keep' } '!c' { 'commit' } '!m' { 'merge' } '!x' { 'discard' } default { $null } }
         if ($finish) {
-            Start-Background 'stop' '' 'direct' $finish
-            Write-Host '  Stopping… (result in a herdr notification)'
+            Write-Host '  Stopping…'
+            Invoke-Job 'stop' '' 'direct' $finish
             return
         }
         $mode = Read-Mode $choice
         if (-not $mode) { return }
-        Start-Background 'switch' $choice $mode 'keep'
         Write-Host "  Switching to: $choice"
+        Invoke-Job 'switch' $choice $mode 'keep'
         return
     }
 
@@ -301,8 +308,8 @@ function Invoke-Pick {
             $a = (Read-Host "  m = commit + merge into $($s.base) · x = discard · Enter = leave it · q = cancel").Trim().ToLower()
             if ($a -eq 'q') { return }
             if ($a -in 'm', 'x') {
-                Start-Background 'stop' '' 'direct' ($(if ($a -eq 'm') { 'merge' } else { 'discard' }))
-                Write-Host '  Finishing… (result in a herdr notification)'
+                Write-Host '  Finishing…'
+                Invoke-Job 'stop' '' 'direct' ($(if ($a -eq 'm') { 'merge' } else { 'discard' }))
                 return
             }
             Write-Host ''
@@ -320,8 +327,8 @@ function Invoke-Pick {
     if ($choice -eq '') { if (-not $default) { return }; $choice = $default }
     $mode = Read-Mode $choice
     if (-not $mode) { return }
-    Start-Background 'start' $choice $mode
-    Write-Host "  Starting: $choice  (progress in herdr notifications)"
+    Write-Host "  Starting: $choice"
+    Invoke-Job 'start' $choice $mode
 }
 
 # ---------------- main ----------------

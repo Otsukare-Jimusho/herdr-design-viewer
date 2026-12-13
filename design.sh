@@ -300,6 +300,15 @@ find_chrome() {
 
 open_viewer() {
     local url="$1" chrome
+    local app
+    # macOS: let LaunchServices start Chrome, so it is not a process left behind by this script.
+    for app in "/Applications/Google Chrome.app" "$HOME/Applications/Google Chrome.app"; do
+        [ "$(uname -s)" = Darwin ] && [ -d "$app" ] || continue
+        mkdir -p "$CHROME_PROFILE"
+        open -na "$app" --args "--app=$url" "--user-data-dir=$CHROME_PROFILE" --window-size=1280,900 \
+            --no-first-run --no-default-browser-check
+        return
+    done
     if chrome="$(find_chrome)"; then
         mkdir -p "$CHROME_PROFILE"
         nohup "$chrome" "--app=$url" "--user-data-dir=$CHROME_PROFILE" --window-size=1280,900 \
@@ -470,16 +479,18 @@ start_design() {
 }
 
 # ---------------- popup ----------------
-# Run this script again, detached in its own session, so the popup can close right away.
-start_background() {  # action project mode finish
-    local a=("$SCRIPT_PATH" "$1" --label "$LABEL" --mode "${3:-direct}" --finish "${4:-keep}")
+# Run the chosen action right here in the popup, which closes when it is done. herdr's plugin
+# rules say a plugin must stop its detached processes before its command or pane exits, so the
+# job is not handed to a background process. Closing the popup early cancels the job.
+run_job() {  # action project mode finish
+    local a=("$1" --label "$LABEL" --mode "${3:-direct}" --finish "${4:-keep}") r
     [ -n "$2" ] && a+=(--project "$2")
-    # The popup's terminal closes as soon as this script exits, and its SIGHUP would kill the
-    # job before setsid() detaches it. Ignore HUP before forking (children inherit it), detach
-    # into a new session, and give the job a moment to get there before the popup goes away.
-    trap '' HUP
-    nohup perl -MPOSIX -e '$SIG{HUP} = "IGNORE"; POSIX::setsid(); exec @ARGV or die' bash "${a[@]}" </dev/null >/dev/null 2>&1 &
-    sleep 1
+    echo '  (this popup closes when it is done; closing it early cancels)'
+    echo
+    bash "$SCRIPT_PATH" "${a[@]}"; r=$?
+    echo
+    if [ $r -eq 0 ]; then sleep 1.5; else printf '  Press Enter to close. '; IFS= read -r _; fi
+    return $r
 }
 
 # Sets REPLY_PROJECT to a project root, '' for Enter, '!x' for an allowed letter. Returns 1 to cancel.
@@ -555,12 +566,12 @@ invoke_pick() {
             '') finish=keep ;; '!c') finish=commit ;; '!m') finish=merge ;; '!x') finish=discard ;; *) finish='' ;;
         esac
         if [ -n "$finish" ]; then
-            start_background stop '' direct "$finish"
-            echo '  Stopping… (result in a herdr notification)'; return
+            echo '  Stopping…'
+            run_job stop '' direct "$finish"; return
         fi
         read_mode "$REPLY_PROJECT" || return
-        start_background switch "$REPLY_PROJECT" "$REPLY_MODE" keep
-        echo "  Switching to: $REPLY_PROJECT"; return
+        echo "  Switching to: $REPLY_PROJECT"
+        run_job switch "$REPLY_PROJECT" "$REPLY_MODE" keep; return
     fi
 
     # A design branch from an earlier session that was kept, or whose merge failed.
@@ -578,8 +589,8 @@ invoke_pick() {
             [ "$a" = q ] && return
             if [ "$a" = m ] || [ "$a" = x ]; then
                 if [ "$a" = m ]; then finish=merge; else finish=discard; fi
-                start_background stop '' direct "$finish"
-                echo '  Finishing… (result in a herdr notification)'; return
+                echo '  Finishing…'
+                run_job stop '' direct "$finish"; return
             fi
             echo
         fi
@@ -593,8 +604,8 @@ invoke_pick() {
     read_project "  number/path · $hint · q = cancel > " '' || return
     if [ -z "$REPLY_PROJECT" ]; then [ -n "$default" ] || return; REPLY_PROJECT="$default"; fi
     read_mode "$REPLY_PROJECT" || return
-    start_background start "$REPLY_PROJECT" "$REPLY_MODE"
-    echo "  Starting: $REPLY_PROJECT  (progress in herdr notifications)"
+    echo "  Starting: $REPLY_PROJECT"
+    run_job start "$REPLY_PROJECT" "$REPLY_MODE"
 }
 
 # ---------------- main ----------------

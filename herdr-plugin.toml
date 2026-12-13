@@ -8,7 +8,7 @@
 
 id = "design-viewer"
 name = "design-viewer"
-version = "0.3.1"
+version = "0.4.0"
 description = "Point, comment, done: click any element in your running app and a herdr agent edits the exact source line. Vite & Next.js."
 min_herdr_version = "0.9.5"
 platforms = ["windows", "macos", "linux"]
@@ -20,7 +20,7 @@ command = ["node", "launch.cjs", "sync"]
 
 # The project picker: recent projects or a typed path, then edit-in-place or a new
 # design branch (git worktree). When a session is running it offers stop / commit /
-# merge / discard / switch. It hands the work to a background process and closes.
+# merge / discard / switch. It runs the job itself and closes when it is done.
 [[panes]]
 id = "picker"
 title = "Design viewer"

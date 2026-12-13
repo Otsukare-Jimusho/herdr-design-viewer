@@ -180,10 +180,11 @@ Press **`prefix+d`** (Ctrl+B, then D):
 - **Mode**: Enter edits the project in place on its current branch; `b` creates a design branch
   (see below).
 
-The popup closes right away. herdr opens a `design` workspace with three panes (dev server,
-design agent, bridge) and a browser window on **http://localhost:7000** (on macOS / Linux the first
-free port from 7000 up, usually 7001). Progress shows as herdr
-notifications. The dev server's port is read from its output, so any `npm run dev` works.
+herdr opens a `design` workspace with three panes (dev server, design agent, bridge) and a
+browser window on **http://localhost:7000** (on macOS / Linux the first free port from 7000 up,
+usually 7001). The popup shows the progress and closes once the session is ready (closing it early
+cancels); results also show as herdr notifications. The dev server's port is read from its output,
+so any `npm run dev` works.
 
 ### In the browser
 
