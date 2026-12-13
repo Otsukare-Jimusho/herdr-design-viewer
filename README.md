@@ -3,6 +3,10 @@
 **Point, comment, done: click any element in your running app and a [herdr](https://herdr.dev)
 agent edits the exact source line. Vite & Next.js.**
 
+![design-viewer demo: pick elements, comment, send to the agent, hot reload applies the change](docs/demo.gif)
+
+<sub>Demo: one real take, sped up (clicking 1.5–1.6×, the agent's turn 4×; the agent took about 16 s for the three comments).</sub>
+
 An Orca-style Design Mode for herdr. Open your app through the viewer, click the button that
 looks wrong, type "make this a pill with a soft shadow", and a dedicated design agent edits the
 code. Every comment carries the element's **source location (`file:line:col`)**, its computed
