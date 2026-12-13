@@ -3,26 +3,20 @@
 # and a bridge; the browser shows the app with a click-to-comment overlay whose
 # comments (with source file:line) go straight to the agent.
 #
-# Windows only for now: the launcher scripts are PowerShell. The bridge, overlay and
-# Vite/Next.js source-tag plugins are plain Node and portable.
-#
-# Commands locate scripts through HERDR_PLUGIN_ROOT (with herdr's \\?\ verbatim
-# prefix removed) instead of relying on the working directory.
+# launch.cjs runs design.ps1 (PowerShell) on Windows and design.sh (bash) on macOS / Linux.
+# The bridge, overlay and Vite/Next.js source-tag plugins are plain Node and portable.
 
 id = "design-viewer"
 name = "design-viewer"
 version = "0.3.1"
 description = "Point, comment, done: click any element in your running app and a herdr agent edits the exact source line. Vite & Next.js."
 min_herdr_version = "0.9.5"
-platforms = ["windows"]
+platforms = ["windows", "macos", "linux"]
 
 # Copy the Vite/Next integration to %LOCALAPPDATA%\design-viewer\lib, a path that
 # stays the same across plugin updates, so project configs can point at it.
 [[startup]]
-command = [
-  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action sync''',
-]
+command = ["node", "launch.cjs", "sync"]
 
 # The project picker: recent projects or a typed path, then edit-in-place or a new
 # design branch (git worktree). When a session is running it offers stop / commit /
@@ -33,34 +27,22 @@ title = "Design viewer"
 placement = "popup"
 width = 96
 height = 20
-command = [
-  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action pick''',
-]
+command = ["node", "launch.cjs", "pick"]
 
 [[actions]]
 id = "pick"
 title = "design-viewer: pick project / start / finish"
 contexts = ["pane", "workspace"]
-command = [
-  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-  '''$b=$env:HERDR_BIN_PATH; if(-not $b){$b='herdr'}; & $b plugin pane open --plugin design-viewer --entrypoint picker --placement popup''',
-]
+command = ["node", "-e", "require('child_process').spawnSync(process.env.HERDR_BIN_PATH||'herdr',['plugin','pane','open','--plugin','design-viewer','--entrypoint','picker','--placement','popup'],{stdio:'inherit'})"]
 
 [[actions]]
 id = "stop"
 title = "design-viewer: stop (keep design branch)"
 contexts = ["pane", "workspace"]
-command = [
-  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action stop -Finish keep''',
-]
+command = ["node", "launch.cjs", "stop", "--finish", "keep"]
 
 [[actions]]
 id = "status"
 title = "design-viewer: status"
 contexts = ["pane", "workspace"]
-command = [
-  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action status''',
-]
+command = ["node", "launch.cjs", "status"]

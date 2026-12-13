@@ -34,11 +34,25 @@ browser (localhost:7000)           bridge                              herdr
 
 ## Requirements
 
-- Windows (the launcher scripts are PowerShell; the bridge and build plugins are plain Node)
+- Windows, macOS or Linux (PowerShell launcher on Windows, bash launcher elsewhere)
 - [herdr](https://herdr.dev) 0.9.5+
 - Node 18+ and a **React** app on **Vite** or **Next.js**, run in dev mode (no project changes needed)
 - [Claude Code](https://claude.com/claude-code) (`claude`) on PATH for the design agent
 - Chrome (optional; used for the app window, otherwise your default browser opens)
+
+## macOS / Linux
+
+`launch.cjs` runs `design.ps1` on Windows and `design.sh` (a bash port) on macOS and Linux, so the
+same manifest works everywhere. Needs `bash`, `git`, `jq`, `node` and Chrome (optional).
+
+- **Viewer port**: macOS AirPlay Receiver already listens on port 7000, so the viewer takes the first
+  free port from 7000 up (usually **http://localhost:7001**; not 127.0.0.1, which Next.js 16 blocks as a dev origin). Set `DESIGN_VIEWER_PORT` to change the start.
+- **State / build-tag lib**: `~/.local/share/design-viewer` (instead of `%LOCALAPPDATA%\design-viewer`).
+  For the optional build-time tags, point the config snippets at `~/.local/share/design-viewer/lib/...`.
+- **Design branches**: `node_modules` is shared through a symlink (instead of a junction).
+- **Claude trust prompt**: a new design worktree may make Claude Code ask whether to trust the folder.
+  You get a herdr notification; answer it in the agent pane.
+- From a terminal: `~/herdr-design-viewer/design.sh pick | start | stop | status [--mode branch] [--finish merge]`.
 
 ## Install
 
