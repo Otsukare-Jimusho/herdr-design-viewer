@@ -10,6 +10,9 @@ import path from 'node:path'
 import core from './source-tags-babel.cjs'
 
 export default function sourceTags(options = {}) {
+  // Only inside a design-viewer session (it starts the dev server with DESIGN_VIEWER=1):
+  // a plain `npm run dev` stays exactly as it was. Vite ignores a null plugin.
+  if (process.env.DESIGN_VIEWER !== '1') return null
   const include = options.include ?? /\.[jt]sx$/
   let root = process.cwd()
 

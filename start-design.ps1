@@ -38,9 +38,10 @@ function Invoke-Herdr {
 if ($LASTEXITCODE -eq 0) { throw "An agent named '$Agent' already exists. Pass another name with -Agent." }
 
 # 1. Workspace; its first pane runs the dev server.
-$ws = Invoke-Herdr workspace create --cwd $Project --label $Agent --no-focus
+# DESIGN_VIEWER=1 switches on the source-tag integration for this dev server only.
+$ws = Invoke-Herdr workspace create --cwd $Project --label $Agent --env DESIGN_VIEWER=1 --no-focus
 $devPane = $ws.result.root_pane.pane_id
-Invoke-Herdr pane run $devPane $DevCommand | Out-Null
+Invoke-Herdr pane run $devPane "`$env:DESIGN_VIEWER='1'; $DevCommand" | Out-Null
 
 # 2. Agent pane on the right.
 $agentPane = (Invoke-Herdr pane split $devPane --direction right --ratio 0.55 --cwd $Project --no-focus).result.pane.pane_id

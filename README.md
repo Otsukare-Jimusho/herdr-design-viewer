@@ -63,7 +63,10 @@ For development, clone the repo and `herdr plugin link C:\path\to\herdr-design-v
 
 The plugin keeps its build integration at a stable path,
 `%LOCALAPPDATA%\design-viewer\lib`, that survives plugin updates. Point your config there.
-Both snippets are dev-only and do nothing when the plugin isn't installed (CI, teammates).
+The integration only switches on inside a design-viewer session: the plugin starts your dev
+server with `DESIGN_VIEWER=1`. A plain `npm run dev`, production builds, CI and teammates without
+the plugin run exactly as before, with no extra compile step and no extra attributes, so the
+snippet is safe to commit.
 
 Install Babel in the project (used only to add the tags):
 
@@ -78,7 +81,7 @@ import type { NextConfig } from "next";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-// design-viewer: dev-only source tags; skipped when the plugin isn't installed (CI, teammates).
+// design-viewer: source tags, only in design-viewer sessions (DESIGN_VIEWER=1); no-op otherwise.
 let withDesignViewer = <T,>(config: T): T => config;
 try {
   withDesignViewer = createRequire(process.cwd() + "/")(
@@ -104,7 +107,7 @@ import react from '@vitejs/plugin-react'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-// design-viewer: dev-only source tags; skipped when the plugin isn't installed (CI, teammates).
+// design-viewer: source tags, only in design-viewer sessions (DESIGN_VIEWER=1); no-op otherwise.
 const sourceTags = await import(
   pathToFileURL(path.join(process.env.LOCALAPPDATA ?? '', 'design-viewer/lib/vite-plugin-source-tags.mjs')).href
 ).then((m) => m.default, () => () => null)
@@ -186,7 +189,9 @@ Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.statu
   definition and the usage, and the agent gets both.
 - Elements created at runtime by JavaScript have no source; the nearest tagged ancestor is used.
 - Elements rendered from one line in a `.map()` share a location and are marked `repeated 2/3`.
-- Tags are added in development only; production builds are untouched.
+- Tags are added only when the dev server runs with `DESIGN_VIEWER=1` (design-viewer sets it).
+  Your everyday `npm run dev` and production builds are untouched. To get tags in a dev server
+  you started yourself: `$env:DESIGN_VIEWER='1'; npm run dev`.
 
 ## Files
 

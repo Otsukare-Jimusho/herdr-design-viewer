@@ -51,7 +51,9 @@ function codeVersion() {
 }
 
 module.exports = function withDesignViewer(nextConfig = {}) {
-  if (process.env.NODE_ENV === 'production') return nextConfig
+  // Only inside a design-viewer session (it starts the dev server with DESIGN_VIEWER=1):
+  // a plain `npm run dev` and every production build stay exactly as they were.
+  if (process.env.DESIGN_VIEWER !== '1' || process.env.NODE_ENV === 'production') return nextConfig
 
   const turboLoader = turbopackLoaderSpec(process.cwd())
   // Turbopack caches transformed files on disk keyed by loader options: passing the
