@@ -1,0 +1,300 @@
+﻿# One switch for the design viewer.
+#   design.cmd pick     interactive popup: pick a project (recent list / path) and a mode
+#                       (edit in place / new design branch), or finish the running session.
+#                       Work then continues in the background; results show as herdr notifications.
+#   design.cmd          toggle: running -> stop, stopped -> start (project from current folder)
+#   design.cmd start | stop | status | switch     [-Mode direct|branch] [-Finish keep|commit|merge|discard]
+param(
+    [ValidateSet('pick', 'toggle', 'start', 'stop', 'status', 'switch')]
+    [string]$Action = 'toggle',
+    [string]$Label = 'design',
+    # Default: the folder of the focused herdr pane (or this terminal's folder),
+    # walked up to the nearest package.json.
+    [string]$Project = '',
+    # direct: edit the project folder on its current branch.
+    # branch: new git worktree + design/<MMdd-HHmm> branch beside the repo (like Orca).
+    [ValidateSet('direct', 'branch')]
+    [string]$Mode = 'direct',
+    # How to end a branch session: keep the worktree, commit, commit + merge, or discard.
+    [ValidateSet('keep', 'commit', 'merge', 'discard')]
+    [string]$Finish = 'keep'
+)
+$ErrorActionPreference = 'Continue'
+. (Join-Path $PSScriptRoot 'worktree.ps1')
+
+$herdr = if ($env:HERDR_BIN_PATH) { $env:HERDR_BIN_PATH } else { 'herdr' }
+$log = Join-Path $env:TEMP 'design-viewer.log'
+$stateDir = Join-Path $env:LOCALAPPDATA 'design-viewer'
+$recentFile = Join-Path $stateDir 'recent.txt'
+$sessionFile = Join-Path $stateDir 'session.json'
+
+function Write-Log([string]$msg) { "[$(Get-Date -Format s)] $msg" | Out-File $log -Append -Encoding utf8 }
+
+# ---------------- state ----------------
+function Get-Recent {
+    if (-not (Test-Path $recentFile)) { return @() }
+    return @(Get-Content $recentFile -Encoding UTF8 | Where-Object { $_ -and (Test-Path (Join-Path $_ 'package.json')) })
+}
+
+function Add-Recent([string]$root) {
+    $list = @($root) + @(Get-Recent | Where-Object { $_ -ne $root }) | Select-Object -First 9
+    New-Item -ItemType Directory -Force $stateDir | Out-Null
+    [IO.File]::WriteAllLines($recentFile, [string[]]$list, (New-Object Text.UTF8Encoding $false))
+}
+
+function Get-Session {
+    if (-not (Test-Path $sessionFile)) { return $null }
+    return (Get-Content $sessionFile -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+function Set-Session($s) {
+    New-Item -ItemType Directory -Force $stateDir | Out-Null
+    if ($null -eq $s) { Remove-Item $sessionFile -ErrorAction SilentlyContinue; return }
+    [IO.File]::WriteAllText($sessionFile, ($s | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
+}
+
+# ---------------- herdr ----------------
+function Get-RunningProject {
+    $out = & $herdr agent get $Label 2>$null | Out-String
+    if ($out.Trim()) { return ($out | ConvertFrom-Json).result.agent.cwd }
+    return $null
+}
+
+function Get-DesignWorkspaces {
+    $out = & $herdr workspace list 2>$null | Out-String
+    if (-not $out.Trim()) { return @() }
+    return @(($out | ConvertFrom-Json).result.workspaces | Where-Object { $_.label -eq $Label })
+}
+
+function Get-ViewerChrome {
+    Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
+        Where-Object { $_.CommandLine -match 'design-viewer-chrome' }
+}
+
+function Send-Note([string]$title, [string]$body) {
+    & $herdr notification show $title --body $body --position bottom-right --sound none *> $null
+    Write-Host "$title - $body"
+    Write-Log "$title - $body"
+}
+
+function Get-StartFolder {
+    # Inside a herdr pane, or outside herdr altogether: this shell's folder.
+    if ($env:HERDR_PANE_ID) { return (Get-Location).Path }
+    # Popup / detached: the pane the user is looking at.
+    $out = & $herdr pane current 2>$null | Out-String
+    if ($out.Trim()) {
+        $cwd = ($out | ConvertFrom-Json).result.pane.cwd
+        if ($cwd -and (Test-Path $cwd)) { return $cwd }
+    }
+    return (Get-Location).Path
+}
+
+function Find-ProjectRoot([string]$dir) {
+    while ($dir) {
+        if (Test-Path (Join-Path $dir 'package.json')) { return $dir }
+        $parent = Split-Path $dir -Parent
+        if ($parent -eq $dir) { break }
+        $dir = $parent
+    }
+    return $null
+}
+
+# ---------------- start / stop ----------------
+function Stop-Design([string]$how = 'keep') {
+    $ws = @(Get-DesignWorkspaces)
+    foreach ($w in $ws) { & $herdr workspace close $w.workspace_id *> $null }
+    Get-ViewerChrome | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $s = Get-Session
+    Set-Session $null
+    if (-not $s -or $s.mode -ne 'branch') {
+        Send-Note 'Design viewer stopped' "closed $($ws.Count) workspace(s) and the viewer window"
+        return
+    }
+    Start-Sleep 2  # let the dev server release files before touching the worktree
+    try {
+        switch ($how) {
+            'keep' {
+                Send-Note 'Design viewer stopped' "kept branch $($s.branch) · $($s.worktree)"
+            }
+            'commit' {
+                $made = Save-DesignCommit $s
+                Send-Note 'Design viewer stopped' ($(if ($made) { "committed to $($s.branch) · worktree kept" } else { "no changes · kept $($s.branch)" }))
+            }
+            'merge' {
+                Save-DesignCommit $s | Out-Null
+                $r = Merge-DesignBranch $s
+                if ($r -eq 'merged') {
+                    Remove-DesignWorktree $s -DeleteBranch
+                    $into = (Invoke-Git -C $s.top branch --show-current) | Select-Object -First 1
+                    Send-Note 'Design viewer: merged' "$($s.branch) → $into · worktree and branch removed"
+                } else {
+                    Remove-DesignWorktree $s -DeleteBranch
+                    Send-Note 'Design viewer stopped' 'nothing to merge; branch removed'
+                }
+            }
+            'discard' {
+                Remove-DesignWorktree $s -DeleteBranch
+                Send-Note 'Design viewer: discarded' "deleted $($s.branch) and its worktree"
+            }
+        }
+    } catch {
+        # Keep the worktree on failure so nothing is lost.
+        Send-Note 'Design viewer: finish failed' "$($_.Exception.Message) · worktree left as is: $($s.worktree)"
+    }
+}
+
+function Start-Design {
+    $from = if ($Project) { $Project } else { Get-StartFolder }
+    $root = Find-ProjectRoot (Resolve-Path $from).Path
+    if (-not $root) {
+        Send-Note 'Design viewer not started' "no project with a package.json found from: $from"
+        return
+    }
+    $name = Split-Path $root -Leaf
+    # Source tags come from the Vite plugin or the Next.js wrapper; warn when neither is wired in.
+    $configs = @(Get-ChildItem $root -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vite|next)\.config\.' })
+    $wired = $configs | Where-Object { Select-String -Path $_.FullName -Pattern 'design-viewer' -Quiet }
+    if (-not $wired) {
+        Send-Note "Design viewer: $name" 'vite/next config has no design-viewer wiring, so source locations will be missing (see README)'
+    }
+
+    $session = [ordered]@{ mode = 'direct'; original = $root; project = $root }
+    if ($Mode -eq 'branch') {
+        Send-Note "Design viewer: $name" 'creating a design branch (worktree)'
+        try { $session = New-DesignWorktree $root } catch { Send-Note 'Design viewer failed to start' $_.Exception.Message; return }
+    } else {
+        Add-DesignExclude $root
+    }
+    Set-Session $session
+
+    $where = if ($session.mode -eq 'branch') { "branch $($session.branch)" } else { 'editing in place' }
+    Send-Note "Design viewer starting: $name" "$where · dev server · agent · bridge"
+    Write-Log "project: $($session.project) ($where)"
+    # Out-File keeps the log UTF-8 (a bare *>> writes UTF-16 in Windows PowerShell).
+    & (Join-Path $PSScriptRoot 'start-design.ps1') -Project $session.project -Agent $Label *>&1 | Out-File $log -Append -Encoding utf8
+    if (Get-DesignWorkspaces) {
+        Add-Recent $root
+        Send-Note "Design viewer ready: $name" "$where · http://localhost:7000 · Alt+D for pick mode"
+    } else {
+        Send-Note 'Design viewer failed to start' "log: $log"
+    }
+}
+
+# ---------------- popup ----------------
+# Run this script again, detached, so the popup can close right away.
+function Start-Background([string]$act, [string]$proj, [string]$mode = 'direct', [string]$finish = 'keep') {
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Action', $act, '-Label', $Label, '-Mode', $mode, '-Finish', $finish)
+    if ($proj) { $a += @('-Project', "`"$proj`"") }
+    Start-Process powershell -WindowStyle Hidden -ArgumentList $a
+}
+
+# Returns a project root, '' for Enter, '!x' for an allowed letter, or $null to cancel.
+function Read-Project([string]$prompt, [string]$letters = '') {
+    while ($true) {
+        Write-Host -NoNewline $prompt
+        $in = [Console]::ReadLine()
+        if ($null -eq $in) { return $null }          # stdin closed
+        $in = $in.Trim().Trim('"').Trim("'")
+        if (-not $in) { return '' }                 # Enter
+        if ($in -match '^[qQ]$') { return $null }
+        if ($letters -and $in.Length -eq 1 -and $letters.Contains($in.ToLower())) { return '!' + $in.ToLower() }
+        if ($in -match '^\d+$') {
+            $i = [int]$in - 1
+            if ($i -ge 0 -and $i -lt $recent.Count) { return $recent[$i] }
+            Write-Host "  That number is not in the list."; continue
+        }
+        if ($in.StartsWith('~')) { $in = $env:USERPROFILE + $in.Substring(1) }
+        if (-not (Test-Path $in)) { Write-Host "  No such path: $in"; continue }
+        $root = Find-ProjectRoot (Resolve-Path $in).Path
+        if ($root) { return $root }
+        Write-Host "  No project with a package.json found from: $in"
+    }
+}
+
+function Read-Mode([string]$root) {
+    $isGit = [bool](Get-GitTop $root)
+    if (-not $isGit) { Write-Host '  (not a git repository: starting in edit-in-place mode)'; return 'direct' }
+    while ($true) {
+        Write-Host -NoNewline '  Mode · Enter = edit in place (current branch) · b = new design branch · q = cancel > '
+        $in = [Console]::ReadLine()
+        if ($null -eq $in) { return $null }
+        switch ($in.Trim().ToLower()) {
+            '' { return 'direct' }
+            'b' { return 'branch' }
+            'q' { return $null }
+        }
+    }
+}
+
+function Invoke-Pick {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    [Console]::InputEncoding = [Text.Encoding]::UTF8
+    $script:recent = @(Get-Recent)
+    $running = @(Get-DesignWorkspaces).Count -gt 0
+    $s = Get-Session
+    $current = if ($running) { if ($s) { $s.project } else { Get-RunningProject } } else { $null }
+
+    Write-Host ''
+    Write-Host '  🎯 Design viewer'
+    Write-Host ''
+    if ($current) {
+        Write-Host "  Running: $current" -ForegroundColor Green
+        if ($s -and $s.mode -eq 'branch') {
+            $n = (Get-DesignChanges $s).Count
+            Write-Host "  Branch $($s.branch) (from $($s.base)) · $n uncommitted change(s)" -ForegroundColor Green
+        }
+        Write-Host ''
+    }
+    if ($recent.Count) {
+        Write-Host '  Recent projects'
+        for ($i = 0; $i -lt $recent.Count; $i++) { Write-Host ("   {0}) {1}" -f ($i + 1), $recent[$i]) }
+        Write-Host ''
+    }
+
+    if ($current) {
+        if ($s -and $s.mode -eq 'branch') {
+            Write-Host "  Stop · Enter = keep branch · c = commit · m = commit + merge into $($s.base) · x = discard"
+            $choice = Read-Project '  or number/path = switch project · q = cancel > ' 'cmx'
+        } else {
+            $choice = Read-Project '  number/path = switch project · Enter = stop · q = cancel > '
+        }
+        if ($null -eq $choice) { return }
+        $finish = switch ($choice) { '' { 'keep' } '!c' { 'commit' } '!m' { 'merge' } '!x' { 'discard' } default { $null } }
+        if ($finish) {
+            Start-Background 'stop' '' 'direct' $finish
+            Write-Host '  Stopping… (result in a herdr notification)'
+            return
+        }
+        $mode = Read-Mode $choice
+        if (-not $mode) { return }
+        Start-Background 'switch' $choice $mode 'keep'
+        Write-Host "  Switching to: $choice"
+        return
+    }
+
+    $default = $null
+    $env:HERDR_PANE_ID = $null  # ask herdr for the pane the user is looking at, not this popup
+    $from = Get-StartFolder
+    if ($from) { $default = Find-ProjectRoot $from }
+    if (-not $default -and $recent.Count) { $default = $recent[0] }
+    $hint = if ($default) { "Enter = $default" } else { 'type a path' }
+    $choice = Read-Project "  number/path · $hint · q = cancel > "
+    if ($null -eq $choice) { return }
+    if ($choice -eq '') { if (-not $default) { return }; $choice = $default }
+    $mode = Read-Mode $choice
+    if (-not $mode) { return }
+    Start-Background 'start' $choice $mode
+    Write-Host "  Starting: $choice  (progress in herdr notifications)"
+}
+
+# ---------------- main ----------------
+Write-Log "$Action $(if ($Action -in 'start', 'switch') { $Mode }) $(if ($Action -eq 'stop') { $Finish })"
+$running = @(Get-DesignWorkspaces).Count -gt 0
+switch ($Action) {
+    'start'  { if ($running) { Send-Note 'Design viewer' 'already running' } else { Start-Design } }
+    'stop'   { Stop-Design $Finish }
+    'status' { Send-Note 'Design viewer' ($(if ($running) { 'running · http://localhost:7000' } else { 'stopped' })) }
+    'toggle' { if ($running) { Stop-Design 'keep' } else { Start-Design } }
+    'switch' { if ($running) { Stop-Design 'keep'; Start-Sleep 2 }; Start-Design }
+    'pick'   { Invoke-Pick }
+}

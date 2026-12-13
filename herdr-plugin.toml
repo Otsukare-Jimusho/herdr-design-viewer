@@ -1,0 +1,58 @@
+# design-viewer: Orca-style Design Mode for herdr.
+# Pick a project, and herdr opens a workspace with its dev server, a design agent
+# and a bridge; the browser shows the app with a click-to-comment overlay whose
+# comments (with source file:line) go straight to the agent.
+#
+# Windows only for now: the launcher scripts are PowerShell. The bridge, overlay and
+# Vite/Next.js source-tag plugins are plain Node and portable.
+#
+# Commands locate scripts through HERDR_PLUGIN_ROOT (with herdr's \\?\ verbatim
+# prefix removed) instead of relying on the working directory.
+
+id = "design-viewer"
+name = "design-viewer"
+version = "0.1.0"
+description = "Click elements in your running web app, comment, and the design agent edits the source (Vite / Next.js)."
+min_herdr_version = "0.9.5"
+platforms = ["windows"]
+
+# The project picker: recent projects or a typed path, then edit-in-place or a new
+# design branch (git worktree). When a session is running it offers stop / commit /
+# merge / discard / switch. It hands the work to a background process and closes.
+[[panes]]
+id = "picker"
+title = "Design viewer"
+placement = "popup"
+width = 96
+height = 20
+command = [
+  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action pick''',
+]
+
+[[actions]]
+id = "pick"
+title = "design-viewer: pick project / start / finish"
+contexts = ["pane", "workspace"]
+command = [
+  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+  '''$b=$env:HERDR_BIN_PATH; if(-not $b){$b='herdr'}; & $b plugin pane open --plugin design-viewer --entrypoint picker --placement popup''',
+]
+
+[[actions]]
+id = "stop"
+title = "design-viewer: stop (keep design branch)"
+contexts = ["pane", "workspace"]
+command = [
+  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action stop -Finish keep''',
+]
+
+[[actions]]
+id = "status"
+title = "design-viewer: status"
+contexts = ["pane", "workspace"]
+command = [
+  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action status''',
+]
