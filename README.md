@@ -88,14 +88,15 @@ The plugin also ships a small Babel pass that writes the location into every ele
 (`data-dv-src` / `data-dv-call`). When present, these tags win. You only need it if
 locations are missing, e.g. on a Next.js version whose internal stack-frame endpoint has changed.
 
-It lives at a stable path, `%LOCALAPPDATA%\design-viewer\lib`, that survives plugin updates, and
+It lives at a stable path that survives plugin updates (`%LOCALAPPDATA%\design-viewer\lib` on Windows,
+`~/.local/share/design-viewer/lib` on macOS / Linux), and
 only switches on inside a design-viewer session (the plugin starts the dev server with
 `DESIGN_VIEWER=1`). A plain `npm run dev`, production builds, CI and teammates without the plugin
 are unaffected, so the snippet is safe to commit.
 
 Install Babel in the project (used only to add the tags):
 
-```powershell
+```sh
 npm i -D @babel/core
 ```
 
@@ -104,14 +105,16 @@ npm i -D @babel/core
 ```ts
 import type { NextConfig } from "next";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 
 // design-viewer: source tags, only in design-viewer sessions (DESIGN_VIEWER=1); no-op otherwise.
+const dvLib = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, "design-viewer/lib")
+  : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local/share"), "design-viewer/lib");
 let withDesignViewer = <T,>(config: T): T => config;
 try {
-  withDesignViewer = createRequire(process.cwd() + "/")(
-    path.join(process.env.LOCALAPPDATA ?? "", "design-viewer/lib/next-plugin.cjs"),
-  );
+  withDesignViewer = createRequire(process.cwd() + "/")(path.join(dvLib, "next-plugin.cjs"));
 } catch {}
 
 const nextConfig: NextConfig = {
@@ -129,13 +132,16 @@ Next keeps compiling with SWC; a small tagging loader runs in front of it, and y
 ```js
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // design-viewer: source tags, only in design-viewer sessions (DESIGN_VIEWER=1); no-op otherwise.
-const sourceTags = await import(
-  pathToFileURL(path.join(process.env.LOCALAPPDATA ?? '', 'design-viewer/lib/vite-plugin-source-tags.mjs')).href
-).then((m) => m.default, () => () => null)
+const dvLib = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'design-viewer/lib')
+  : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local/share'), 'design-viewer/lib')
+const sourceTags = await import(pathToFileURL(path.join(dvLib, 'vite-plugin-source-tags.mjs')).href)
+  .then((m) => m.default, () => () => null)
 
 export default defineConfig({ plugins: [sourceTags(), react()] })
 ```
@@ -166,7 +172,8 @@ Press **`prefix+d`** (Ctrl+B, then D):
   (see below).
 
 The popup closes right away. herdr opens a `design` workspace with three panes (dev server,
-design agent, bridge) and a browser window on **http://localhost:7000**. Progress shows as herdr
+design agent, bridge) and a browser window on **http://localhost:7000** (on macOS / Linux the first
+free port from 7000 up, usually 7001). Progress shows as herdr
 notifications. The dev server's port is read from its output, so any `npm run dev` works.
 
 ### In the browser
@@ -195,18 +202,19 @@ Press `prefix+d` again while a session runs:
   `m` = commit and merge, `x` = discard, Enter = leave it.
 - When a worktree is removed, its `.design-notes` move to `.design-notes/<MMdd-HHmm>/` in the original.
 
-From a terminal: `design.cmd pick | start -Mode branch | stop -Finish merge | status`.
+From a terminal: `design.cmd pick | start -Mode branch | stop -Finish merge | status` on Windows,
+`design.sh pick | start --mode branch | stop --finish merge | status` on macOS / Linux.
 Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.status`
 (`herdr plugin action invoke design-viewer.status`).
 
 ## Design branches
 
-- A git worktree on `design/<MMdd-HHmm>` is created next to the repo, in `<repo>.design\`.
-- `node_modules` is shared with the original checkout through a **directory junction** (no
-  install, no extra disk); `.env*` files are **copied**.
+- A git worktree on `design/<MMdd-HHmm>` is created next to the repo, in `<repo>.design/`.
+- `node_modules` is shared with the original checkout through a **directory junction** on Windows
+  or a **symlink** on macOS / Linux (no install, no extra disk); `.env*` files are **copied**.
 - If you use the optional build-time tags and their wiring only exists as an uncommitted change,
   it is copied too but hidden from git (`skip-worktree`), so it never lands in a design commit.
-- Removing a worktree unlinks the junction first, so the original `node_modules` is never touched.
+- Removing a worktree unlinks the junction / symlink first, so the original `node_modules` is never touched.
 - `.design-notes/` is added to the repo's `.git/info/exclude`.
 
 ## How source locations work
@@ -237,23 +245,26 @@ Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.statu
 | File | Role |
 |---|---|
 | `herdr-plugin.toml` | plugin manifest: popup, actions, startup hook |
-| `design.ps1`, `worktree.ps1` | popup, start / stop, design branches (worktrees) |
-| `start-design.ps1` | builds the herdr workspace and opens the browser |
+| `launch.cjs` | cross-platform entry point: runs `design.ps1` on Windows, `design.sh` elsewhere |
+| `design.ps1`, `worktree.ps1` | Windows: popup, start / stop, design branches (worktrees) |
+| `start-design.ps1` | Windows: builds the herdr workspace and opens the browser |
+| `design.sh` | macOS / Linux: all of the above in one bash script |
 | `bridge.mjs` | proxies the dev server, injects the overlay, queues comments, prompts the agent (no dependencies) |
 | `overlay.js` | the pick / comment UI injected into the page (Shadow DOM), and the source locator |
 | `source-tags-babel.cjs` | optional build-time tags (`data-dv-src`, `data-dv-call`) |
 | `vite-plugin-source-tags.mjs` | optional: Vite plugin for the tags |
 | `next-plugin.cjs`, `next-source-tags-loader.cjs` | optional: Next.js wrapper and loader for the tags |
-| `design.cmd` | terminal entry point |
+| `design.cmd` | Windows terminal entry point |
 
-State: `%LOCALAPPDATA%\design-viewer\` (`recent.txt`, `session.json`, `lib\`).
-Log: `%TEMP%\design-viewer.log`.
+State: `%LOCALAPPDATA%\design-viewer\` on Windows, `~/.local/share/design-viewer/` on macOS / Linux
+(`recent.txt`, `session.json`, `lib`; override with `DESIGN_VIEWER_HOME`).
+Log: `%TEMP%\design-viewer.log` on Windows, `$TMPDIR/design-viewer.log` on macOS / Linux.
 
 Try the bridge alone (writes notes, prompts nobody):
 
-```powershell
+```sh
 cd my-app; npm run dev
-node C:\path\to\herdr-design-viewer\bridge.mjs --project . --target http://localhost:5173 --dry-run
+node /path/to/herdr-design-viewer/bridge.mjs --project . --target http://localhost:5173 --dry-run
 # open http://localhost:7000
 ```
 
@@ -262,9 +273,11 @@ node C:\path\to\herdr-design-viewer\bridge.mjs --project . --target http://local
 - React only (Vite, Next.js). Plain HTML, Vue, Svelte and others get no source locations yet.
 - Next.js locations use an internal dev endpoint; if a future Next.js changes it, use the
   optional build-time tags.
-- Windows only for now. One design session at a time (the viewer uses port 7000).
+- One design session at a time.
 - The design agent runs Claude Code with `--permission-mode acceptEdits`: file edits are
   auto-approved; anything else is approved in the agent's pane (the page shows "waiting for approval").
+  The bridge only accepts comments from the viewer page itself (same origin, JSON), so other sites
+  open in your browser can't send instructions to the agent.
 - Tested with Next.js 16 (Turbopack, App Router) and Vite 8. Next's webpack mode and the Pages
   Router are wired but untested.
 

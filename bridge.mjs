@@ -214,6 +214,11 @@ const server = http.createServer(async (req, res) => {
     return
   }
   if (req.url === '/__dv/comments' && req.method === 'POST') {
+    const refused = refuseForeign(req)
+    if (refused) {
+      log(`refused a comment request: ${refused}`)
+      return json(res, 403, { error: refused })
+    }
     try {
       const body = JSON.parse(await readBody(req))
       const items = Array.isArray(body.items) ? body.items.filter((i) => i && i.source && i.comment) : []
@@ -291,6 +296,26 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
     req.on('error', reject)
   })
+}
+
+// Comments become instructions for an agent that edits files without asking, so only the
+// viewer page itself may send them. Any other site open in the browser could otherwise
+// POST here (a text/plain form post needs no CORS preflight), and a DNS-rebinding page
+// would reach us under its own host name.
+const LOCAL_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`])
+function refuseForeign(req) {
+  if (!LOCAL_HOSTS.has(String(req.headers.host).toLowerCase())) return `unexpected host: ${req.headers.host}`
+  const origin = req.headers.origin
+  if (origin !== undefined) {
+    let host
+    try { host = new URL(origin).host.toLowerCase() } catch { return `bad origin: ${origin}` }
+    if (!LOCAL_HOSTS.has(host)) return `cross-origin request from ${origin}`
+  }
+  if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) {
+    return `cross-site request (${req.headers['sec-fetch-site']})`
+  }
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return 'content-type must be application/json'
+  return null
 }
 
 function json(res, code, obj) {
