@@ -12,9 +12,17 @@
 id = "design-viewer"
 name = "design-viewer"
 version = "0.1.0"
-description = "Click elements in your running web app, comment, and the design agent edits the source (Vite / Next.js)."
+description = "Point, comment, done: click any element in your running app and a herdr agent edits the exact source line. Vite & Next.js."
 min_herdr_version = "0.9.5"
 platforms = ["windows"]
+
+# Copy the Vite/Next integration to %LOCALAPPDATA%\design-viewer\lib, a path that
+# stays the same across plugin updates, so project configs can point at it.
+[[startup]]
+command = [
+  "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+  '''$r=$env:HERDR_PLUGIN_ROOT; if($r.StartsWith('\\?\')){$r=$r.Substring(4)}; & (Join-Path $r 'design.ps1') -Action sync''',
+]
 
 # The project picker: recent projects or a typed path, then edit-in-place or a new
 # design branch (git worktree). When a session is running it offers stop / commit /

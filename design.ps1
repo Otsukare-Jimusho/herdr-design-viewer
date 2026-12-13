@@ -5,7 +5,7 @@
 #   design.cmd          toggle: running -> stop, stopped -> start (project from current folder)
 #   design.cmd start | stop | status | switch     [-Mode direct|branch] [-Finish keep|commit|merge|discard]
 param(
-    [ValidateSet('pick', 'toggle', 'start', 'stop', 'status', 'switch')]
+    [ValidateSet('pick', 'toggle', 'start', 'stop', 'status', 'switch', 'sync')]
     [string]$Action = 'toggle',
     [string]$Label = 'design',
     # Default: the folder of the focused herdr pane (or this terminal's folder),
@@ -27,6 +27,18 @@ $log = Join-Path $env:TEMP 'design-viewer.log'
 $stateDir = Join-Path $env:LOCALAPPDATA 'design-viewer'
 $recentFile = Join-Path $stateDir 'recent.txt'
 $sessionFile = Join-Path $stateDir 'session.json'
+
+# Project configs load the Vite/Next integration from a stable path that survives
+# plugin updates (GitHub installs live in a versioned folder): %LOCALAPPDATA%\design-viewer\lib
+function Sync-Lib {
+    $lib = Join-Path $stateDir 'lib'
+    New-Item -ItemType Directory -Force $lib | Out-Null
+    foreach ($f in 'source-tags-babel.cjs', 'next-plugin.cjs', 'next-source-tags-loader.cjs', 'vite-plugin-source-tags.mjs') {
+        $src = Join-Path $PSScriptRoot $f
+        $dst = Join-Path $lib $f
+        if (-not (Test-Path $dst) -or (Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) { Copy-Item $src $dst -Force }
+    }
+}
 
 function Write-Log([string]$msg) { "[$(Get-Date -Format s)] $msg" | Out-File $log -Append -Encoding utf8 }
 
@@ -144,6 +156,7 @@ function Stop-Design([string]$how = 'keep') {
 }
 
 function Start-Design {
+    Sync-Lib
     $from = if ($Project) { $Project } else { Get-StartFolder }
     $root = Find-ProjectRoot (Resolve-Path $from).Path
     if (-not $root) {
@@ -289,6 +302,7 @@ function Invoke-Pick {
 
 # ---------------- main ----------------
 Write-Log "$Action $(if ($Action -in 'start', 'switch') { $Mode }) $(if ($Action -eq 'stop') { $Finish })"
+Sync-Lib  # cheap (hash compare); keeps %LOCALAPPDATA%\design-viewer\lib current
 $running = @(Get-DesignWorkspaces).Count -gt 0
 switch ($Action) {
     'start'  { if ($running) { Send-Note 'Design viewer' 'already running' } else { Start-Design } }
@@ -297,4 +311,5 @@ switch ($Action) {
     'toggle' { if ($running) { Stop-Design 'keep' } else { Start-Design } }
     'switch' { if ($running) { Stop-Design 'keep'; Start-Sleep 2 }; Start-Design }
     'pick'   { Invoke-Pick }
+    'sync'   { Sync-Lib }
 }
