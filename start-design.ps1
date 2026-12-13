@@ -52,6 +52,7 @@ $role = 'You are the design agent. You only receive requests from the design vie
         'Each request gives the absolute path of its notes file: open that path directly with Read and never search for it. ' +
         'Each item names a source file:line:col, the element, its computed styles and the requested change. ' +
         'Change only presentation code (markup, classes, styles) unless a request clearly needs more. ' +
+        'Make every file change with the Edit or Write tool, never with shell commands (cat, sed, echo, heredocs): edits are auto-approved, shell commands stop and wait for the user. ' +
         'The dev server is already running with hot reload, so never start or restart it. Reply with a one or two line summary.'
 $agentArgs = @('agent', 'start', $Agent, '--kind', $AgentKind, '--pane', $agentPane, '--timeout', '60000')
 if ($AgentKind -eq 'claude') { $agentArgs += @('--', '--permission-mode', 'acceptEdits', '--append-system-prompt', $role) }

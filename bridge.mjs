@@ -71,6 +71,7 @@ async function deliver(job) {
     `[design-viewer #${job.id}] ${job.count} design request(s): ${abs} ` +
     `Open that exact file with Read (do not search for it) and apply the requests to the source. ` +
     `Each item's source (file:line:col, relative to ${PROJECT.split(path.sep).join('/')}) is where to edit. ` +
+    `Edit files with the Edit / Write tools, not shell commands. ` +
     `When done, summarize what you changed in one or two lines.`
 
   if (DRY_RUN) {

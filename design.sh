@@ -357,6 +357,7 @@ start_workspace() {  # project
     role+='Each request gives the absolute path of its notes file: open that path directly with Read and never search for it. '
     role+='Each item names a source file:line:col, the element, its computed styles and the requested change. '
     role+='Change only presentation code (markup, classes, styles) unless a request clearly needs more. '
+    role+='Make every file change with the Edit or Write tool, never with shell commands (cat, sed, echo, heredocs): edits are auto-approved, shell commands stop and wait for the user. '
     role+='The dev server is already running with hot reload, so never start or restart it. Reply with a one or two line summary.'
     # A fresh pane's shell may still be loading (zsh + nvm takes a moment): herdr then answers
     # agent_pane_busy, so retry for a while before giving up.
