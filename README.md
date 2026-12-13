@@ -175,7 +175,11 @@ Press `prefix+d` again while a session runs:
 - **Design branch**: Enter = stop and keep the branch, `c` = commit, `m` = commit and merge into
   the branch you started from (the worktree and branch are then removed), `x` = discard.
   Commit messages come from your comments (`design: Make the title purple (+2 more)`).
-  A conflicting merge is rolled back and the worktree is kept.
+  If the original checkout has uncommitted edits to the same files, nothing is merged and you're
+  told which files; a merge that conflicts is rolled back. Either way the worktree is kept.
+- A branch you kept, or whose merge failed, is offered again the next time you press `prefix+d`:
+  `m` = commit and merge, `x` = discard, Enter = leave it.
+- When a worktree is removed, its `.design-notes` move to `.design-notes/<MMdd-HHmm>/` in the original.
 
 From a terminal: `design.cmd pick | start -Mode branch | stop -Finish merge | status`.
 Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.status`

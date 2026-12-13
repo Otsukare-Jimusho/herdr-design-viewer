@@ -7,7 +7,8 @@ function Invoke-Git {
     # Returns stdout lines; sets $script:gitOk / $script:gitErr.
     $out = & git @args 2>&1
     $script:gitOk = ($LASTEXITCODE -eq 0)
-    $script:gitErr = ($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | Out-String).Trim()
+    # git's stderr lines arrive as ErrorRecords; keep just their text, minus line-ending warnings.
+
     return @($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
 }
 
@@ -123,6 +124,13 @@ function Save-DesignCommit($s) {
 function Merge-DesignBranch($s) {
     $ahead = (Invoke-Git -C $s.top rev-list --count "HEAD..$($s.branch)") | Select-Object -First 1
     if ([int]$ahead -eq 0) { return 'nothing' }
+    # git refuses to merge over uncommitted edits to the same files; say so plainly instead.
+    $changed = @(Invoke-Git -C $s.top diff --name-only "HEAD...$($s.branch)")
+    $dirty = @(Invoke-Git -C $s.top status --porcelain | ForEach-Object { ($_.Substring(3) -replace '^.* -> ', '').Trim('"') })
+    $clash = @($changed | Where-Object { $dirty -contains $_ })
+    if ($clash.Count) {
+        throw "Not merged: $($clash -join ', ') also has uncommitted changes in $($s.top). Commit or discard them there, then press prefix+d and choose m again. Your design work is committed on $($s.branch)."
+    }
     Invoke-Git -C $s.top merge --no-ff --no-edit $s.branch | Out-Null
     if ($gitOk) { return 'merged' }
     $err = $gitErr
@@ -133,6 +141,13 @@ function Merge-DesignBranch($s) {
 # Unlinks junctions first so deleting the worktree can never reach the
 # original node_modules, then removes the worktree and (optionally) the branch.
 function Remove-DesignWorktree($s, [switch]$DeleteBranch) {
+    # Keep the request notes: move them into the original project's .design-notes/<branch stamp>.
+    $notes = Join-Path $s.project '.design-notes'
+    if ((Test-Path $notes) -and (Get-ChildItem $notes -Force)) {
+        $keep = Join-Path (Join-Path $s.original '.design-notes') (($s.branch -split '/')[-1])
+        New-Item -ItemType Directory -Force $keep | Out-Null
+        Copy-Item (Join-Path $notes '*') $keep -Recurse -Force
+    }
     foreach ($j in @($s.junctions)) {
         if ($j -and (Test-Path $j)) {
             $item = Get-Item $j -Force

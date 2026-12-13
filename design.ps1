@@ -150,8 +150,16 @@ function Stop-Design([string]$how = 'keep') {
             }
         }
     } catch {
-        # Keep the worktree on failure so nothing is lost.
-        Send-Note 'Design viewer: finish failed' "$($_.Exception.Message) · worktree left as is: $($s.worktree)"
+        # Keep the worktree, and remember the session so prefix+d can offer to finish it again.
+        $s | Add-Member -NotePropertyName stopped -NotePropertyValue $true -Force
+        Set-Session $s
+        Send-Note 'Design viewer: finish failed' $_.Exception.Message
+        return
+    }
+    # A kept branch stays on offer: the next prefix+d can still merge or discard it.
+    if ($how -in 'keep', 'commit') {
+        $s | Add-Member -NotePropertyName stopped -NotePropertyValue $true -Force
+        Set-Session $s
     }
 }
 
@@ -280,6 +288,25 @@ function Invoke-Pick {
         Start-Background 'switch' $choice $mode 'keep'
         Write-Host "  Switching to: $choice"
         return
+    }
+
+    # A design branch from an earlier session that was kept, or whose merge failed.
+    if ($s -and $s.mode -eq 'branch' -and $s.stopped) {
+        if (-not (Test-Path $s.worktree)) { Set-Session $null }
+        else {
+            $n = (Get-DesignChanges $s).Count
+            Write-Host "  Unfinished design branch: $($s.branch) (from $($s.base))" -ForegroundColor Yellow
+            Write-Host "  $($s.worktree)$(if ($n) { " · $n uncommitted change(s)" })" -ForegroundColor Yellow
+            Write-Host ''
+            $a = (Read-Host "  m = commit + merge into $($s.base) · x = discard · Enter = leave it · q = cancel").Trim().ToLower()
+            if ($a -eq 'q') { return }
+            if ($a -in 'm', 'x') {
+                Start-Background 'stop' '' 'direct' ($(if ($a -eq 'm') { 'merge' } else { 'discard' }))
+                Write-Host '  Finishing… (result in a herdr notification)'
+                return
+            }
+            Write-Host ''
+        }
     }
 
     $default = $null
