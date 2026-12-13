@@ -56,11 +56,12 @@ same manifest works everywhere. Needs `bash`, `git`, `jq`, `node` and Chrome (op
 
 ## Install
 
-```powershell
+```sh
 herdr plugin install Otsukare-Jimusho/herdr-design-viewer
 ```
 
-Bind a key in `%APPDATA%\herdr\config.toml`:
+Bind a key in herdr's `config.toml` (`%APPDATA%\herdr\config.toml` on Windows,
+`~/.config/herdr/config.toml` on macOS / Linux):
 
 ```toml
 [[keys.command]]
@@ -72,7 +73,8 @@ description = "design viewer"
 
 Then `herdr server reload-config` (or restart herdr).
 
-For development, clone the repo and `herdr plugin link C:\path\to\herdr-design-viewer` instead.
+For development, clone the repo and `herdr plugin link <path-to-clone>` instead
+(e.g. `C:\path\to\herdr-design-viewer` or `~/herdr-design-viewer`).
 
 ## No project setup
 
@@ -273,7 +275,8 @@ node /path/to/herdr-design-viewer/bridge.mjs --project . --target http://localho
 - React only (Vite, Next.js). Plain HTML, Vue, Svelte and others get no source locations yet.
 - Next.js locations use an internal dev endpoint; if a future Next.js changes it, use the
   optional build-time tags.
-- One design session at a time.
+- One design session at a time. On Windows the viewer always uses port 7000; on macOS / Linux it
+  takes the first free port from 7000 up.
 - The design agent runs Claude Code with `--permission-mode acceptEdits`: file edits are
   auto-approved; anything else is approved in the agent's pane (the page shows "waiting for approval").
   The bridge only accepts comments from the viewer page itself (same origin, JSON), so other sites
