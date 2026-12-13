@@ -49,7 +49,10 @@ same manifest works everywhere. Needs `bash`, `git`, `jq`, `node` and Chrome (op
   free port from 7000 up (usually **http://localhost:7001**; not 127.0.0.1, which Next.js 16 blocks as a dev origin). Set `DESIGN_VIEWER_PORT` to change the start.
 - **State / build-tag lib**: `~/.local/share/design-viewer` (instead of `%LOCALAPPDATA%\design-viewer`).
   For the optional build-time tags, point the config snippets at `~/.local/share/design-viewer/lib/...`.
-- **Design branches**: `node_modules` is shared through a symlink (instead of a junction).
+- **Design branches**: `node_modules` is cloned copy-on-write (APFS on macOS, reflink on Btrfs / XFS):
+  a few seconds and almost no extra disk. A symlink, as Windows' junction, is not enough for Next.js 16,
+  whose Turbopack refuses a `node_modules` outside the worktree. Where cloning isn't possible, or with
+  `DESIGN_VIEWER_NODE_MODULES=link`, a symlink is used instead.
 - **Claude trust prompt**: a new design worktree may make Claude Code ask whether to trust the folder.
   You get a herdr notification; answer it in the agent pane.
 - From a terminal: `~/herdr-design-viewer/design.sh pick | start | stop | status [--mode branch] [--finish merge]`.
@@ -212,11 +215,13 @@ Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.statu
 ## Design branches
 
 - A git worktree on `design/<MMdd-HHmm>` is created next to the repo, in `<repo>.design/`.
-- `node_modules` is shared with the original checkout through a **directory junction** on Windows
-  or a **symlink** on macOS / Linux (no install, no extra disk); `.env*` files are **copied**.
+- `node_modules` comes from the original checkout without an install: a **directory junction** on
+  Windows, a **copy-on-write clone** on macOS / Linux (a symlink where cloning isn't possible);
+  `.env*` files are **copied**.
 - If you use the optional build-time tags and their wiring only exists as an uncommitted change,
   it is copied too but hidden from git (`skip-worktree`), so it never lands in a design commit.
-- Removing a worktree unlinks the junction / symlink first, so the original `node_modules` is never touched.
+- Removing a worktree unlinks a junction / symlink first (a clone is simply deleted with the worktree),
+  so the original `node_modules` is never touched.
 - `.design-notes/` is added to the repo's `.git/info/exclude`.
 
 ## How source locations work

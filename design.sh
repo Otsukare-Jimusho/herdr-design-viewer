@@ -124,6 +124,13 @@ find_project_root() {  # dir -> nearest folder with package.json (physical path)
 # ---------------- git / design branch ----------------
 git_top() { git -C "$1" rev-parse --show-toplevel 2>/dev/null; }
 
+# Copy-on-write directory clone. Only BSD cp's -c means clonefile(2): GNU cp reads -c as
+# --preserve=context and would make a full copy, so Linux uses --reflink=always, which fails
+# instead of copying when the filesystem can't share blocks.
+clone_dir() {  # src dst
+    if [ "$(uname -s)" = Darwin ]; then cp -cR "$1" "$2"; else cp -a --reflink=always "$1" "$2"; fi
+}
+
 add_design_exclude() {  # keep .design-notes/ out of git for every worktree of the repo
     local common exclude
     common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
@@ -151,12 +158,24 @@ new_design_worktree() {
     err="$(git -C "$top" worktree add -b "$branch" "$wt" HEAD 2>&1)" || { echo "Could not create the worktree: $err" >&2; return 1; }
     if [ -n "$sub" ]; then wt_project="$wt/$sub"; else wt_project="$wt"; fi
 
-    # node_modules: symlink to the original (no install). Project folder and repo root.
+    # node_modules, without an install. Project folder and repo root.
+    # A symlink to the original is not enough: Next.js 16 (Turbopack) resolves it to its real
+    # path, finds it outside the worktree root and fails with "Could not find the Next.js
+    # package". So clone it copy-on-write (APFS on macOS, reflink on Btrfs/XFS): a few seconds,
+    # almost no extra disk, and the original is never touched. It lives inside the worktree,
+    # so removing the worktree removes it. A symlink is the fallback where cloning is not
+    # possible, or when DESIGN_VIEWER_NODE_MODULES=link.
     for rel in "$sub" ''; do
         if [ -n "$rel" ]; then src="$top/$rel/node_modules"; dst="$wt/$rel/node_modules"
         else src="$top/node_modules"; dst="$wt/node_modules"; fi
         if [ -d "$src" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
-            ln -s "$src" "$dst" && junctions+=("$dst")
+            if [ "${DESIGN_VIEWER_NODE_MODULES:-clone}" != link ] &&
+                clone_dir "$src" "$dst" 2>/dev/null; then
+                :
+            else
+                rm -rf "$dst" 2>/dev/null
+                ln -s "$src" "$dst" && junctions+=("$dst")
+            fi
         fi
     done
 
