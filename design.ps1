@@ -164,12 +164,9 @@ function Start-Design {
         return
     }
     $name = Split-Path $root -Leaf
-    # Source tags come from the Vite plugin or the Next.js wrapper; warn when neither is wired in.
-    $configs = @(Get-ChildItem $root -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vite|next)\.config\.' })
-    $wired = $configs | Where-Object { Select-String -Path $_.FullName -Pattern 'design-viewer' -Quiet }
-    if (-not $wired) {
-        Send-Note "Design viewer: $name" 'vite/next config has no design-viewer wiring, so source locations will be missing (see README)'
-    }
+    # No project setup needed: the overlay reads source locations from React's dev-mode
+    # info and the dev server's source maps (build-time tags are an optional extra).
+
 
     $session = [ordered]@{ mode = 'direct'; original = $root; project = $root }
     if ($Mode -eq 'branch') {

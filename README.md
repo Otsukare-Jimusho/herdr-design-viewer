@@ -20,8 +20,9 @@ browser (localhost:7000)           bridge                              herdr
 
 - **Click-to-comment overlay** injected into your app: hover to see the source location, click
   to comment, batch several comments, send them in one go.
-- **Exact source locations** for DOM elements *and* component call sites: clicking an `<a>`
-  rendered by `next/link` points at the line where you wrote `<Link>`.
+- **Exact source locations, zero setup**: read from React's dev-mode info and your dev server's
+  source maps. Works for server components too, and clicking an `<a>` rendered by `next/link`
+  points at the line where you wrote `<Link>`.
 - **Parent / child navigation** (`Alt+↑` / `Alt+↓`) through everything under the cursor,
   including elements hidden behind overlays.
 - **Editable pins**: each pending comment leaves a numbered pin; click it to edit or delete.
@@ -35,7 +36,7 @@ browser (localhost:7000)           bridge                              herdr
 
 - Windows (the launcher scripts are PowerShell; the bridge and build plugins are plain Node)
 - [herdr](https://herdr.dev) 0.9.5+
-- Node 18+ and a React/JSX project on **Vite** or **Next.js** (Turbopack or webpack)
+- Node 18+ and a **React** app on **Vite** or **Next.js**, run in dev mode (no project changes needed)
 - [Claude Code](https://claude.com/claude-code) (`claude`) on PATH for the design agent
 - Chrome (optional; used for the app window, otherwise your default browser opens)
 
@@ -59,14 +60,24 @@ Then `herdr server reload-config` (or restart herdr).
 
 For development, clone the repo and `herdr plugin link C:\path\to\herdr-design-viewer` instead.
 
-## Set up your project (once)
+## No project setup
 
-The plugin keeps its build integration at a stable path,
-`%LOCALAPPDATA%\design-viewer\lib`, that survives plugin updates. Point your config there.
-The integration only switches on inside a design-viewer session: the plugin starts your dev
-server with `DESIGN_VIEWER=1`. A plain `npm run dev`, production builds, CI and teammates without
-the plugin run exactly as before, with no extra compile step and no extra attributes, so the
-snippet is safe to commit.
+Nothing to install or configure in your project. In dev mode React records where every element
+was created; the overlay maps that back to `file:line:col` through your dev server's source maps
+(see [How source locations work](#how-source-locations-work)). Run your app with its usual
+`npm run dev` and that's it.
+
+<details>
+<summary><b>Optional: build-time tags</b> (fallback if the default ever misses)</summary>
+
+The plugin also ships a small Babel pass that writes the location into every element
+(`data-dv-src` / `data-dv-call`). When present, these tags win. You only need it if
+locations are missing, e.g. on a Next.js version whose internal stack-frame endpoint has changed.
+
+It lives at a stable path, `%LOCALAPPDATA%\design-viewer\lib`, that survives plugin updates, and
+only switches on inside a design-viewer session (the plugin starts the dev server with
+`DESIGN_VIEWER=1`). A plain `npm run dev`, production builds, CI and teammates without the plugin
+are unaffected, so the snippet is safe to commit.
 
 Install Babel in the project (used only to add the tags):
 
@@ -117,6 +128,8 @@ export default defineConfig({ plugins: [sourceTags(), react()] })
 
 The lib folder is refreshed when herdr starts and by every design-viewer action. To fill it
 right after installing, run `herdr plugin action invoke design-viewer.status`.
+
+</details>
 
 ## Use
 
@@ -173,25 +186,33 @@ Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.statu
 - A git worktree on `design/<MMdd-HHmm>` is created next to the repo, in `<repo>.design\`.
 - `node_modules` is shared with the original checkout through a **directory junction** (no
   install, no extra disk); `.env*` files are **copied**.
-- design-viewer wiring that only exists as an uncommitted change in your config is copied too,
-  but hidden from git (`skip-worktree`) so it never lands in a design commit.
-- The Next.js and Vite integrations widen Turbopack's root / Vite's `fs.allow` so the dev server
-  can read through the junction.
+- If you use the optional build-time tags and their wiring only exists as an uncommitted change,
+  it is copied too but hidden from git (`skip-worktree`), so it never lands in a design commit.
 - Removing a worktree unlinks the junction first, so the original `node_modules` is never touched.
 - `.design-notes/` is added to the repo's `.git/info/exclude`.
 
 ## How source locations work
 
-- Host elements (`<div>`, `<button>`, ...) get `data-dv-src="file:line:col"` where they are written.
-- Component call sites (`<Link>`, `<Image>`, `<Card>`, ...) get `data-dv-call="file:line:col"`.
-  Components that forward props to the DOM (next/link, next/image, most UI libraries, your own
-  `{...props}`) carry it onto the real element. When both exist, the overlay shows the
-  definition and the usage, and the agent gets both.
-- Elements created at runtime by JavaScript have no source; the nearest tagged ancestor is used.
+- **React 19** keeps, for every element in dev mode, the call stack where its JSX was created
+  (also for **server components**, whose stacks are sent along with the RSC payload). React 18
+  keeps the JSX location directly. Nothing has to be added to your build.
+- The stack points into bundled code, so it is mapped back to your source:
+  - **Next.js**: through `/__nextjs_original-stack-frames`, the dev-server endpoint its own error
+    overlay uses. It handles client chunks and server frames.
+  - **Vite** (and other dev servers that serve source maps): the module's source map is read in
+    the browser.
+- Each element gets:
+  - **source**: where the element is written, e.g. the `<div>` in `HeroDesk.tsx:165:7`.
+  - **used at**: where the component containing it was used (`page.tsx:12:7`), so the agent
+    can tell "change the component" from "change this one usage".
+  - For DOM made inside a library (the `<a>` of `next/link`, `next/image`, UI kits): the line
+    where *you* used that component (`<Link>` in `MenuBar.tsx:10:7`), marked "component usage".
+- The whole page is located when you turn pick mode on (one batched request, tens of
+  milliseconds), and again after the agent applies a change, since line numbers may have moved.
+- Elements created at runtime outside React have no source; the nearest located ancestor is used.
 - Elements rendered from one line in a `.map()` share a location and are marked `repeated 2/3`.
-- Tags are added only when the dev server runs with `DESIGN_VIEWER=1` (design-viewer sets it).
-  Your everyday `npm run dev` and production builds are untouched. To get tags in a dev server
-  you started yourself: `$env:DESIGN_VIEWER='1'; npm run dev`.
+- Measured on a Next.js 16 App Router page (server and client components) and a Vite app, the
+  result matched the build-time tags on every element, columns included.
 
 ## Files
 
@@ -201,10 +222,10 @@ Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.statu
 | `design.ps1`, `worktree.ps1` | popup, start / stop, design branches (worktrees) |
 | `start-design.ps1` | builds the herdr workspace and opens the browser |
 | `bridge.mjs` | proxies the dev server, injects the overlay, queues comments, prompts the agent (no dependencies) |
-| `overlay.js` | the pick / comment UI injected into the page (Shadow DOM) |
-| `source-tags-babel.cjs` | tagging logic (`data-dv-src`, `data-dv-call`) |
-| `vite-plugin-source-tags.mjs` | Vite plugin |
-| `next-plugin.cjs`, `next-source-tags-loader.cjs` | Next.js wrapper and loader |
+| `overlay.js` | the pick / comment UI injected into the page (Shadow DOM), and the source locator |
+| `source-tags-babel.cjs` | optional build-time tags (`data-dv-src`, `data-dv-call`) |
+| `vite-plugin-source-tags.mjs` | optional: Vite plugin for the tags |
+| `next-plugin.cjs`, `next-source-tags-loader.cjs` | optional: Next.js wrapper and loader for the tags |
 | `design.cmd` | terminal entry point |
 
 State: `%LOCALAPPDATA%\design-viewer\` (`recent.txt`, `session.json`, `lib\`).
@@ -220,7 +241,9 @@ node C:\path\to\herdr-design-viewer\bridge.mjs --project . --target http://local
 
 ## Limitations
 
-- React/JSX only (Vite, Next.js). Plain HTML, Vue, Svelte and others get no source tags yet.
+- React only (Vite, Next.js). Plain HTML, Vue, Svelte and others get no source locations yet.
+- Next.js locations use an internal dev endpoint; if a future Next.js changes it, use the
+  optional build-time tags.
 - Windows only for now. One design session at a time (the viewer uses port 7000).
 - The design agent runs Claude Code with `--permission-mode acceptEdits`: file edits are
   auto-approved; anything else is approved in the agent's pane (the page shows "waiting for approval").

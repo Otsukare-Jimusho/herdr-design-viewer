@@ -78,24 +78,214 @@
   let editing = -1 // index in `pending` of the comment being edited, or -1 for a new one
   const pending = [] // { el, item }
 
-  // ---------- helpers ----------
-  const target = (el) => (el && el.closest ? el.closest(SEL) : null)
-  // Primary location: where the element is written, else where its component was used.
-  const primary = (el) => el.getAttribute(ATTR) || el.getAttribute(CALL)
-  const primaryAttr = (el) => (el.hasAttribute(ATTR) ? ATTR : CALL)
+  // ---------- source locations ----------
+  // No project setup needed. In dev mode React records where every element was
+  // created, as a call stack (React 19: _debugStack, also for server components)
+  // or directly (React 18: _debugSource). Stack frames point into bundled code,
+  // so they are mapped back to file:line:col through the dev server: Next.js has a
+  // stack-frame endpoint (the one its error overlay uses), Vite and others serve
+  // source maps next to each module. Elements tagged at build time by the optional
+  // integration (data-dv-src / data-dv-call) use their tags instead.
+  //
+  // A location is { src, call, usedAt }:
+  //   src    - where this element is written (a <div> in your component)
+  //   call   - no src: the element comes from a library component (<Link>, <Image>),
+  //            and this is where you used that component
+  //   usedAt - with src: where the component containing it was used
+  const IGNORE = /node_modules|next[\\/]dist|\/@vite\/|\/@react-refresh|\/\.vite\/|^webpack-internal|^node:|^\[/
+  let locs = new WeakMap() // element -> location | null
+  let frameCache = new Map() // raw frame key -> Promise<'file:line:col' | null>
+  const resolvedFrames = new Map() // raw frame key -> 'file:line:col' | null
+  let nextDist = null // Next's dist dir as its endpoint expects it ('.next/dev' in Next 16, '.next' before)
 
-  // Every tagged element under a point, innermost first; this also reaches
-  // elements covered by an absolutely positioned layer.
-  function stackAt(x, y) {
-    const seen = new Set()
-    for (const el of document.elementsFromPoint(x, y)) {
-      if (host.contains(el)) continue
-      for (let t = target(el); t; t = target(t.parentElement)) {
-        if (seen.has(t)) break
-        seen.add(t)
+  function resetLocations() { locs = new WeakMap(); frameCache = new Map(); resolvedFrames.clear() }
+
+  const fiberOf = (el) => { for (const k of Object.keys(el)) if (k.startsWith('__reactFiber$')) return el[k] }
+  const stackOf = (o) => ((o && (o._debugStack || o.debugStack)) || {}).stack
+  const ownerOf = (o) => o && (o._debugOwner || o.owner)
+  const nameOf = (o) => o && (o.name || (o.type && (o.type.displayName || o.type.name))) || null
+  const frameKey = (f) => `${f.file}:${f.line1}:${f.column1}`
+
+  function framesOf(stack) {
+    const out = []
+    for (const line of String(stack || '').split('\n').slice(1)) {
+      const m = /at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?$/.exec(line.trim())
+      if (!m) continue
+      if (/react_stack_bottom_frame/.test(m[1] || '')) break // below this is React itself
+      out.push({ methodName: m[1] || '<anonymous>', file: m[2], line1: +m[3], column1: +m[4] })
+    }
+    return out
+  }
+
+  // React 18 keeps the JSX location itself.
+  function directOf(o) {
+    const s = o && o._debugSource
+    if (!s || !s.fileName || IGNORE.test(s.fileName)) return null
+    return `${s.fileName.replace(/\\/g, '/')}:${s.lineNumber}:${s.columnNumber || 1}`
+  }
+
+  // ----- Next.js: its stack-frame endpoint maps client chunks and server (RSC) frames -----
+  const isNextFrame = (f) => /\/_next\//.test(f.file) || /^about:\/\/React\//.test(f.file)
+  function serverFile(file) {
+    let p = decodeURIComponent(file.replace(/^about:\/\/React\/[^/]+\//, '').replace(/\?\d+$/, ''))
+    if (/^file:/.test(p)) return p
+    p = p.replace(/\\/g, '/')
+    return p.startsWith('/') ? 'file://' + p : 'file:///' + p
+  }
+  async function postFrames(frames, isServer) {
+    try {
+      const r = await fetch('/__nextjs_original-stack-frames', {
+        method: 'POST',
+        body: JSON.stringify({ frames, isServer, isEdgeServer: false, isAppDirectory: true }),
+      })
+      if (!r.ok) return frames.map(() => null)
+      const j = await r.json()
+      return frames.map((_, i) => {
+        const v = j[i] && j[i].status === 'fulfilled' && j[i].value && j[i].value.originalStackFrame
+        if (!v || v.ignored || !v.file || IGNORE.test(v.file) || /_next[\\/]|static[\\/]chunks/.test(v.file)) return null
+        return `${v.file.replace(/\\/g, '/').replace(/^file:\/\/\/?/, '')}:${v.line1}:${v.column1}`
+      })
+    } catch { return frames.map(() => null) }
+  }
+  async function resolveNext(list) {
+    const out = list.map(() => null)
+    const server = [], client = []
+    list.forEach((f, i) => (/^https?:/.test(f.file) ? client : server).push(i))
+    if (server.length) {
+      const r = await postFrames(server.map((i) => ({ ...list[i], file: serverFile(list[i].file) })), true)
+      server.forEach((i, n) => (out[i] = r[n]))
+    }
+    if (client.length) {
+      for (const dist of nextDist ? [nextDist] : ['.next/dev', '.next']) {
+        const r = await postFrames(client.map((i) => ({ ...list[i], file: dist + new URL(list[i].file).pathname.replace(/^.*?\/_next/, '') })), false)
+        client.forEach((i, n) => (out[i] = r[n]))
+        if (r.some(Boolean)) { nextDist = dist; break }
       }
     }
+    return out
+  }
+
+  // ----- Vite and others: read the module's source map -----
+  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  function decodeMappings(mappings) {
+    const lines = []
+    let src = 0, ol = 0, oc = 0
+    for (const line of mappings.split(';')) {
+      const segs = []
+      let gc = 0
+      for (const seg of line.split(',')) {
+        if (!seg) continue
+        const v = []
+        let val = 0, shift = 0
+        for (const ch of seg) {
+          const d = B64.indexOf(ch)
+          val += (d & 31) << shift
+          if (d & 32) shift += 5
+          else { v.push(val & 1 ? -(val >> 1) : val >> 1); val = 0; shift = 0 }
+        }
+        gc += v[0]
+        if (v.length > 3) { src += v[1]; ol += v[2]; oc += v[3]; segs.push([gc, src, ol, oc]) }
+      }
+      lines.push(segs)
+    }
+    return lines
+  }
+  function sourcePath(s, root, moduleUrl) {
+    s = (root ? root.replace(/\/?$/, '/') : '') + s
+    if (/^webpack:\/\//.test(s)) return s.replace(/^webpack:\/\/[^/]*\//, '').replace(/^\.\//, '')
+    if (/^[a-zA-Z]:[\\/]/.test(s)) return s.replace(/\\/g, '/')
+    try { return decodeURIComponent(new URL(s, moduleUrl).pathname).replace(/^\//, '') } catch { return s }
+  }
+  const maps = new Map()
+  function mapFor(url) {
+    if (!maps.has(url)) {
+      maps.set(url, (async () => {
+        const code = await (await fetch(url)).text()
+        const m = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(code)
+        if (!m) return null
+        let json
+        if (m[1].startsWith('data:')) {
+          const [, meta, data] = /^data:([^,]*),(.*)$/.exec(m[1])
+          const text = /base64/.test(meta) ? new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))) : decodeURIComponent(data)
+          json = JSON.parse(text)
+        } else json = await (await fetch(new URL(m[1], url))).json()
+        return { sources: (json.sources || []).map((s) => sourcePath(s, json.sourceRoot, url)), lines: decodeMappings(json.mappings || '') }
+      })().catch(() => null))
+    }
+    return maps.get(url)
+  }
+  async function resolveMapped(f) {
+    if (!/^https?:/.test(f.file) || IGNORE.test(f.file)) return null
+    const map = await mapFor(f.file)
+    if (!map) return null
+    let best = null
+    for (const s of map.lines[f.line1 - 1] || []) { if (s[0] <= f.column1 - 1) best = s; else break }
+    const file = best && map.sources[best[1]]
+    if (!file || IGNORE.test(file)) return null
+    return `${file}:${best[2] + 1}:${best[3] + 1}`
+  }
+
+  async function resolveFrames(frames) {
+    const fresh = [...new Map(frames.filter((f) => !frameCache.has(frameKey(f))).map((f) => [frameKey(f), f])).values()]
+    const next = fresh.filter(isNextFrame)
+    if (next.length) {
+      const batch = resolveNext(next)
+      next.forEach((f, i) => frameCache.set(frameKey(f), batch.then((r) => r[i])))
+    }
+    for (const f of fresh) if (!isNextFrame(f)) frameCache.set(frameKey(f), resolveMapped(f))
+    await Promise.all(frames.map(async (f) => resolvedFrames.set(frameKey(f), await frameCache.get(frameKey(f)))))
+  }
+
+  // Locate elements (results are cached per element until the next pick session).
+  async function locate(els) {
+    const plans = []
+    for (const el of new Set(els)) {
+      if (!el || el.nodeType !== 1 || locs.has(el) || host.contains(el)) continue
+      if (el.hasAttribute(ATTR) || el.hasAttribute(CALL)) {
+        const own = el.getAttribute(ATTR), call = el.getAttribute(CALL)
+        locs.set(el, { src: own, call: own ? null : call, usedAt: own && call ? call : null })
+        continue
+      }
+      const f = fiberOf(el)
+      if (!f) { locs.set(el, null); continue }
+      const chain = []
+      for (let o = f, i = 0; o && i < 10; o = ownerOf(o), i++) chain.push({ name: i ? nameOf(o) : null, direct: directOf(o), frames: framesOf(stackOf(o)) })
+      plans.push({ el, chain })
+    }
+    if (!plans.length) return
+    await resolveFrames(plans.flatMap((p) => p.chain.flatMap((c) => c.frames)))
+    const firstUser = (c) => c.direct || c.frames.map((f) => resolvedFrames.get(frameKey(f))).find(Boolean) || null
+    for (const { el, chain } of plans) {
+      const src = firstUser(chain[0])
+      let outer = null
+      for (const c of chain.slice(1)) if ((outer = firstUser(c))) break
+      locs.set(el, src ? { src, call: null, usedAt: outer } : outer ? { src: null, call: outer, usedAt: null } : null)
+    }
+  }
+
+  const locOf = (el) => (el && locs.get(el)) || null
+  const ancestors = (el) => { const a = []; for (let e = el; e && e.nodeType === 1 && e !== document.documentElement; e = e.parentElement) a.push(e); return a }
+  // Nearest element (itself or an ancestor) with a known location.
+  const target = (el) => ancestors(el).find((e) => locOf(e)) || null
+  // Primary location: where the element is written, else where its component was used.
+  const primary = (el) => { const l = locOf(el); return l ? l.src || l.call : null }
+
+  // Every located element under a point, innermost first; this also reaches
+  // elements covered by an absolutely positioned layer.
+  async function stackAt(x, y) {
+    const under = document.elementsFromPoint(x, y).filter((el) => !host.contains(el))
+    const all = under.flatMap(ancestors)
+    await locate(all)
+    const seen = new Set()
+    for (const el of all) if (locOf(el)) seen.add(el)
     return [...seen]
+  }
+
+  // Locate the whole page up front so hovering is instant (one batched request).
+  let scanning = null
+  function scanPage() {
+    if (!scanning) scanning = locate([...document.body.querySelectorAll('*')]).finally(() => (scanning = null))
+    return scanning
   }
 
   function describe(el) {
@@ -106,8 +296,8 @@
 
   function siblingInfo(el) {
     // Elements rendered from the same JSX line (e.g. in a .map()).
-    const attr = primaryAttr(el)
-    const same = [...document.querySelectorAll(`[${attr}="${CSS.escape(el.getAttribute(attr))}"]`)]
+    const p = primary(el)
+    const same = [...document.body.querySelectorAll(el.tagName)].filter((e) => primary(e) === p)
     return same.length > 1 ? `${same.indexOf(el) + 1}/${same.length}` : null
   }
 
@@ -118,13 +308,11 @@
     const r = el.getBoundingClientRect()
     let html = el.outerHTML.replace(/ data-dv-(src|call)="[^"]*"/g, '')
     if (html.length > 1500) html = html.slice(0, 1500) + '…'
-    const own = el.getAttribute(ATTR)
-    const call = el.getAttribute(CALL)
+    const loc = locOf(el) || {}
     return {
-      source: own || call,
-      // Both present: element written in a component (source) that was used at usedAt.
-      usedAt: own && call ? call : null,
-      viaComponent: !own && !!call, // DOM rendered by a component; source is its call site
+      source: loc.src || loc.call,
+      usedAt: loc.usedAt || null, // where the component containing this element was used
+      viaComponent: !loc.src && !!loc.call, // DOM rendered by a library component; source is its call site
       element: describe(el),
       repeated: siblingInfo(el),
       text: (el.innerText || '').trim().slice(0, 200),
@@ -171,15 +359,16 @@
   function setActive(on) {
     active = on
     toggleBtn.classList.toggle('on', on)
-    if (!on) { hideBox(); closePanel() }
+    if (on) { resetLocations(); scanPage() } // fresh locations: the code may have changed since last time
+    else { hideBox(); closePanel() }
   }
 
   function showSelection(el) {
     selected = el
     showBox(el)
-    const own = el.getAttribute(ATTR), call = el.getAttribute(CALL)
-    $('.src').textContent = primary(el) + (!own ? '  (component usage)' : '')
-    $('.used').textContent = own && call ? `used at: ${call}` : ''
+    const loc = locOf(el) || {}
+    $('.src').textContent = primary(el) + (!loc.src ? '  (component usage)' : '')
+    $('.used').textContent = loc.usedAt ? `used at: ${loc.usedAt}` : ''
     const rep = siblingInfo(el)
     $('.meta').textContent = describe(el) + (rep ? `  (repeated ${rep})` : '')
     $('.up').disabled = depth >= stack.length - 1
@@ -201,12 +390,12 @@
     Object.assign(panel.style, { display: 'block', left: left + 'px', top: top + 'px' })
   }
 
-  // New comment on a clicked element.
-  function openPanel(el, x, y) {
+  // New comment on a clicked element; `under` is every located element at the click point.
+  function openPanel(el, under) {
     editing = -1
     panel.classList.remove('edit')
     $('.add').textContent = 'Add comment'
-    stack = stackAt(x, y)
+    stack = under
     depth = stack.indexOf(el)
     if (depth < 0) { stack.unshift(el); depth = 0 }
     showSelection(el)
@@ -256,10 +445,13 @@
   // ---------- events ----------
   const fromOverlay = (e) => e.composedPath().includes(host)
 
+  let hovered = null
   document.addEventListener('mousemove', (e) => {
     if (!active || selected || fromOverlay(e)) return
-    const el = target(e.target)
-    el ? showBox(el) : hideBox()
+    hovered = e.target
+    const show = () => { if (hovered !== e.target || selected || !active) return; const el = target(e.target); el ? showBox(el) : hideBox() }
+    if (locs.has(e.target)) show()
+    else locate(ancestors(e.target)).then(show)
   }, true)
 
   // Block the page's own click handlers while picking.
@@ -268,9 +460,12 @@
       if (!active || fromOverlay(e)) return
       e.preventDefault(); e.stopPropagation()
       if (type === 'click') {
-        const el = target(e.target)
-        if (el) openPanel(el, e.clientX, e.clientY)
-        else showToast('No source location for this element (no data-dv-src / data-dv-call)')
+        const { clientX: x, clientY: y } = e, clicked = e.target
+        stackAt(x, y).then((under) => {
+          const el = target(clicked) || under[0]
+          if (el) openPanel(el, under)
+          else showToast('No source location here (needs a React app running in dev mode)')
+        })
       }
     }, true)
   }
@@ -326,6 +521,7 @@
   const es = new EventSource('/__dv/events')
   es.onmessage = (e) => {
     const s = JSON.parse(e.data)
+    if (s.state === 'done') resetLocations() // the agent edited files: line numbers may have moved
     const sticky = s.state === 'working' || s.state === 'sending'
     showToast(`Request #${s.id}: ${LABEL[s.state] || s.state}${s.detail ? ' — ' + s.detail : ''}`, sticky ? 0 : 5000)
   }
