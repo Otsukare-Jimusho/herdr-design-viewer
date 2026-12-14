@@ -1,13 +1,15 @@
 ﻿# Design branch (worktree) helpers, dot-sourced by design.ps1.
 # Like Orca: each design session can get its own git worktree + branch
-# (design/<MMdd-HHmm>) next to the repo, with node_modules shared through a
-# directory junction and .env files copied. Finishing commits, merges or discards it.
+# (design/<MMdd-HHmm>) next to the repo, its own dependency install (a setup command,
+# as Orca does) and .env files copied. Finishing commits, merges or discards it.
 
 function Invoke-Git {
     # Returns stdout lines; sets $script:gitOk / $script:gitErr.
     $out = & git @args 2>&1
     $script:gitOk = ($LASTEXITCODE -eq 0)
     # git's stderr lines arrive as ErrorRecords; keep just their text, minus line-ending warnings.
+    $script:gitErr = (@($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } |
+        ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'LF will be replaced|CRLF will be replaced' })) -join ' '
 
     return @($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
 }
@@ -47,16 +49,7 @@ function New-DesignWorktree([string]$project) {
     if (-not $gitOk) { throw "Could not create the worktree: $gitErr" }
     $wtProject = if ($sub) { Join-Path $wt $sub } else { $wt }
 
-    # node_modules: junction to the original (no install). Project folder and repo root.
-    $junctions = @()
-    foreach ($rel in (@($sub, '') | Select-Object -Unique)) {
-        $src = if ($rel) { Join-Path (Join-Path $top $rel) 'node_modules' } else { Join-Path $top 'node_modules' }
-        $dst = if ($rel) { Join-Path (Join-Path $wt $rel) 'node_modules' } else { Join-Path $wt 'node_modules' }
-        if ((Test-Path $src) -and -not (Test-Path $dst)) {
-            New-Item -ItemType Junction -Path $dst -Target $src | Out-Null
-            $junctions += $dst
-        }
-    }
+    # node_modules is not linked from the original: Install-DesignDeps installs it.
 
     # .env files (gitignored, so not in the worktree): private copies.
     Get-ChildItem $project -File -Force -Filter '.env*' -ErrorAction SilentlyContinue |
@@ -82,7 +75,47 @@ function New-DesignWorktree([string]$project) {
     Add-DesignExclude $top
     return [ordered]@{
         mode = 'branch'; original = $project; top = $top; base = $base
-        worktree = $wt; project = $wtProject; branch = $branch; junctions = $junctions; hidden = $hidden
+        worktree = $wt; project = $wtProject; branch = $branch; hidden = $hidden
+    }
+}
+
+# Dependencies, like Orca: every worktree runs a setup command and gets a real node_modules
+# of its own. A link to the original's breaks tools that refuse files outside the project
+# (Turbopack: "Could not find the Next.js package"), so none is made.
+# The command is per repository: git config design-viewer.setup "<command>" (run at the
+# worktree root). Otherwise it follows the lockfile nearest to the project.
+function Get-DesignSetup($s) {
+    $custom = @(Invoke-Git -C $s.top config --get design-viewer.setup) | Select-Object -First 1
+    if ($custom) { return @{ cmd = $custom; dir = $s.worktree } }
+    $locks = @(
+        @('pnpm-lock.yaml', 'pnpm install --frozen-lockfile'),
+        @('bun.lock', 'bun install --frozen-lockfile'),
+        @('bun.lockb', 'bun install --frozen-lockfile'),
+        @('yarn.lock', 'yarn install'),
+        @('package-lock.json', 'npm ci'))
+    $root = $s.worktree.TrimEnd('\')
+    $dir = $s.project
+    while ($dir -and $dir.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        foreach ($l in $locks) { if (Test-Path (Join-Path $dir $l[0])) { return @{ cmd = $l[1]; dir = $dir } } }
+        if ($dir.TrimEnd('\') -ieq $root) { break }
+        $dir = Split-Path $dir -Parent
+    }
+    # No lockfile: install without writing one, so it never shows up as a design change.
+    return @{ cmd = 'npm install --no-package-lock'; dir = $s.project }
+}
+
+# Runs the setup command in the new worktree, its output shown in the popup.
+function Install-DesignDeps($s) {
+    $setup = Get-DesignSetup $s
+    Write-Host "  Installing dependencies: $($setup.cmd)  ($($setup.dir))"
+    Write-Log "setup: $($setup.cmd) in $($setup.dir)"
+    Push-Location $setup.dir
+    try {
+        & cmd.exe /d /s /c $setup.cmd | Out-Host
+        $code = $LASTEXITCODE
+    } finally { Pop-Location }
+    if ($code -ne 0) {
+        throw "Setup failed ($($setup.cmd), exit $code) in $($setup.dir). Set your own command with: git config design-viewer.setup ""<command>"""
     }
 }
 
@@ -138,8 +171,9 @@ function Merge-DesignBranch($s) {
     throw "Merge failed (rolled back): $err"
 }
 
-# Unlinks junctions first so deleting the worktree can never reach the
-# original node_modules, then removes the worktree and (optionally) the branch.
+# Removes the worktree (its node_modules with it) and optionally the branch. Worktrees made by
+# versions before 0.5 linked node_modules with a junction: that is unlinked first, so deleting
+# the worktree can never reach the original node_modules.
 function Remove-DesignWorktree($s, [switch]$DeleteBranch) {
     # Keep the request notes: move them into the original project's .design-notes/<branch stamp>.
     $notes = Join-Path $s.project '.design-notes'
@@ -154,12 +188,22 @@ function Remove-DesignWorktree($s, [switch]$DeleteBranch) {
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($j, $false) }
         }
     }
+    $known = $true
     for ($i = 0; $i -lt 5; $i++) {
         Invoke-Git -C $s.top worktree remove --force $s.worktree | Out-Null
         if ($gitOk -or -not (Test-Path $s.worktree)) { break }
+        $err = $gitErr
+        # git may delete the files yet not the folder (a shell still sits in it); it then no longer
+        # knows the worktree, so a retry would fail. Finish the folder here instead.
+        $known = @(Invoke-Git -C $s.top worktree list --porcelain) -contains ('worktree ' + ($s.worktree -replace '\\', '/'))
+        if (-not $known) {
+            Remove-Item $s.worktree -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path $s.worktree) { Write-Log "left an empty folder that is still in use: $($s.worktree)" }
+            break
+        }
         Start-Sleep 2  # dev server / editor may still hold files
     }
-    if (-not $gitOk -and (Test-Path $s.worktree)) { throw "Could not remove the worktree: $gitErr" }
+    if ($known -and -not $gitOk -and (Test-Path $s.worktree)) { throw "Could not remove the worktree: $err" }
     Invoke-Git -C $s.top worktree prune | Out-Null
     if ($DeleteBranch) { Invoke-Git -C $s.top branch -D $s.branch | Out-Null }
     $parent = Split-Path $s.worktree -Parent

@@ -12,7 +12,8 @@ param(
     # walked up to the nearest package.json.
     [string]$Project = '',
     # direct: edit the project folder on its current branch.
-    # branch: new git worktree + design/<MMdd-HHmm> branch beside the repo (like Orca).
+    # branch: new git worktree + design/<MMdd-HHmm> branch beside the repo, with its own
+    #         dependency install (like Orca; command: git config design-viewer.setup).
     [ValidateSet('direct', 'branch')]
     [string]$Mode = 'direct',
     # How to end a branch session: keep the worktree, commit, commit + merge, or discard.
@@ -180,6 +181,14 @@ function Start-Design {
     if ($Mode -eq 'branch') {
         Send-Note "Design viewer: $name" 'creating a design branch (worktree)'
         try { $session = New-DesignWorktree $root } catch { Send-Note 'Design viewer failed to start' $_.Exception.Message; return }
+        Send-Note "Design viewer: $name" "installing dependencies in $($session.branch)"
+        try { Install-DesignDeps $session } catch {
+            $err = $_.Exception.Message
+            # Nothing was done in it yet: take the half-made worktree and branch away again.
+            try { Remove-DesignWorktree $session -DeleteBranch } catch { Write-Log "cleanup: $($_.Exception.Message)" }
+            Send-Note 'Design viewer failed to start' $err
+            return
+        }
     } else {
         Add-DesignExclude $root
     }

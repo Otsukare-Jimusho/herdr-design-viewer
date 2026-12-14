@@ -32,8 +32,8 @@ browser (localhost:7000)           bridge                              herdr
 - **Editable pins**: each pending comment leaves a numbered pin; click it to edit or delete.
 - **One-key launcher**: `prefix+d` opens a popup with your recent projects. herdr starts the dev
   server, the design agent and the bridge in their own workspace, plus a Chrome app window.
-- **Design branches** (like Orca): optionally work in a fresh git worktree on `design/<date>`,
-  then commit, merge back or discard from the same popup.
+- **Design branches** (like Orca): optionally work in a fresh git worktree on `design/<date>`
+  with its own dependency install, then commit, merge back or discard from the same popup.
 - **Live status** in the page: queued → agent working → applied, or "waiting for approval".
 
 ## Requirements
@@ -53,10 +53,6 @@ same manifest works everywhere. Needs `bash`, `git`, `jq`, `node` and Chrome (op
   free port from 7000 up (usually **http://localhost:7001**; not 127.0.0.1, which Next.js 16 blocks as a dev origin). Set `DESIGN_VIEWER_PORT` to change the start.
 - **State / build-tag lib**: `~/.local/share/design-viewer` (instead of `%LOCALAPPDATA%\design-viewer`).
   For the optional build-time tags, point the config snippets at `~/.local/share/design-viewer/lib/...`.
-- **Design branches**: `node_modules` is cloned copy-on-write (APFS on macOS, reflink on Btrfs / XFS):
-  a few seconds and almost no extra disk. A symlink, as Windows' junction, is not enough for Next.js 16,
-  whose Turbopack refuses a `node_modules` outside the worktree. Where cloning isn't possible, or with
-  `DESIGN_VIEWER_NODE_MODULES=link`, a symlink is used instead.
 - **Claude trust prompt**: a new design worktree may make Claude Code ask whether to trust the folder.
   You get a herdr notification; answer it in the agent pane.
 - From a terminal: `~/herdr-design-viewer/design.sh pick | start | stop | status [--mode branch] [--finish merge]`.
@@ -220,13 +216,20 @@ Plugin actions: `design-viewer.pick`, `design-viewer.stop`, `design-viewer.statu
 ## Design branches
 
 - A git worktree on `design/<MMdd-HHmm>` is created next to the repo, in `<repo>.design/`.
-- `node_modules` comes from the original checkout without an install: a **directory junction** on
-  Windows, a **copy-on-write clone** on macOS / Linux (a symlink where cloning isn't possible);
-  `.env*` files are **copied**.
+- Like Orca, each worktree runs a **setup command** and gets a real `node_modules` of its own; the
+  output shows in the popup. Nothing is linked to the original checkout, so tools that refuse
+  packages outside the project (Next.js 16's Turbopack: "Could not find the Next.js package") just work.
+  - By default the command follows the lockfile nearest to the project: `pnpm install --frozen-lockfile`,
+    `bun install --frozen-lockfile`, `yarn install` or `npm ci` (no lockfile: `npm install --no-package-lock`),
+    run in that lockfile's folder.
+  - Per repository, set your own (run at the worktree root):
+    `git config design-viewer.setup "pnpm install && pnpm build:icons"`.
+  - If it fails, the new worktree and branch are removed again and the notification says why.
+- `.env*` files are **copied**.
 - If you use the optional build-time tags and their wiring only exists as an uncommitted change,
   it is copied too but hidden from git (`skip-worktree`), so it never lands in a design commit.
-- Removing a worktree unlinks a junction / symlink first (a clone is simply deleted with the worktree),
-  so the original `node_modules` is never touched.
+- Removing a worktree deletes its `node_modules` with it. A worktree made before 0.5.0 linked
+  `node_modules` (junction / symlink); that link is removed first, so the original is never touched.
 - `.design-notes/` is added to the repo's `.git/info/exclude`.
 
 ## How source locations work

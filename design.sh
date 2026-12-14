@@ -124,13 +124,6 @@ find_project_root() {  # dir -> nearest folder with package.json (physical path)
 # ---------------- git / design branch ----------------
 git_top() { git -C "$1" rev-parse --show-toplevel 2>/dev/null; }
 
-# Copy-on-write directory clone. Only BSD cp's -c means clonefile(2): GNU cp reads -c as
-# --preserve=context and would make a full copy, so Linux uses --reflink=always, which fails
-# instead of copying when the filesystem can't share blocks.
-clone_dir() {  # src dst
-    if [ "$(uname -s)" = Darwin ]; then cp -cR "$1" "$2"; else cp -a --reflink=always "$1" "$2"; fi
-}
-
 add_design_exclude() {  # keep .design-notes/ out of git for every worktree of the repo
     local common exclude
     common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
@@ -142,8 +135,8 @@ add_design_exclude() {  # keep .design-notes/ out of git for every worktree of t
 
 # Creates a worktree + design/<MMdd-HHmm> branch beside the repo; prints the session JSON.
 new_design_worktree() {
-    local project="$1" top sub base stamp branch wt wt_project rel src dst f name rel_path
-    local junctions=() hidden=()
+    local project="$1" top sub base stamp branch wt wt_project dst f name rel_path
+    local hidden=()
     top="$(git_top "$project")"
     [ -n "$top" ] || { echo "Not a git repository, so branch mode is unavailable: $project" >&2; return 1; }
     case "$project/" in
@@ -158,26 +151,7 @@ new_design_worktree() {
     err="$(git -C "$top" worktree add -b "$branch" "$wt" HEAD 2>&1)" || { echo "Could not create the worktree: $err" >&2; return 1; }
     if [ -n "$sub" ]; then wt_project="$wt/$sub"; else wt_project="$wt"; fi
 
-    # node_modules, without an install. Project folder and repo root.
-    # A symlink to the original is not enough: Next.js 16 (Turbopack) resolves it to its real
-    # path, finds it outside the worktree root and fails with "Could not find the Next.js
-    # package". So clone it copy-on-write (APFS on macOS, reflink on Btrfs/XFS): a few seconds,
-    # almost no extra disk, and the original is never touched. It lives inside the worktree,
-    # so removing the worktree removes it. A symlink is the fallback where cloning is not
-    # possible, or when DESIGN_VIEWER_NODE_MODULES=link.
-    for rel in "$sub" ''; do
-        if [ -n "$rel" ]; then src="$top/$rel/node_modules"; dst="$wt/$rel/node_modules"
-        else src="$top/node_modules"; dst="$wt/node_modules"; fi
-        if [ -d "$src" ] && [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
-            if [ "${DESIGN_VIEWER_NODE_MODULES:-clone}" != link ] &&
-                clone_dir "$src" "$dst" 2>/dev/null; then
-                :
-            else
-                rm -rf "$dst" 2>/dev/null
-                ln -s "$src" "$dst" && junctions+=("$dst")
-            fi
-        fi
-    done
+    # node_modules is not linked from the original: install_design_deps installs it.
 
     # .env files (gitignored, so not in the worktree): private copies.
     for f in "$project"/.env*; do
@@ -203,10 +177,43 @@ new_design_worktree() {
     add_design_exclude "$top"
     jq -n --arg original "$project" --arg top "$top" --arg base "$base" --arg worktree "$wt" \
         --arg project "$wt_project" --arg branch "$branch" \
-        --argjson junctions "$(printf '%s\n' "${junctions[@]+"${junctions[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
         --argjson hidden "$(printf '%s\n' "${hidden[@]+"${hidden[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
         '{mode: "branch", original: $original, top: $top, base: $base, worktree: $worktree,
-          project: $project, branch: $branch, junctions: $junctions, hidden: $hidden}'
+          project: $project, branch: $branch, hidden: $hidden}'
+}
+
+# Dependencies, like Orca: every worktree runs a setup command and gets a real node_modules
+# of its own. A link to the original's breaks tools that refuse files outside the project
+# (Turbopack: "Could not find the Next.js package"), so none is made.
+# The command is per repository: git config design-viewer.setup "<command>" (run at the
+# worktree root). Otherwise it follows the lockfile nearest to the project.
+find_design_setup() {  # sets SETUP_CMD, SETUP_DIR from the session
+    local wt dir
+    wt="$(sget .worktree)"; dir="$(sget .project)"
+    SETUP_CMD="$(git -C "$(sget .top)" config --get design-viewer.setup 2>/dev/null)"
+    if [ -n "$SETUP_CMD" ]; then SETUP_DIR="$wt"; return 0; fi
+    while :; do
+        if [ -f "$dir/pnpm-lock.yaml" ]; then SETUP_CMD='pnpm install --frozen-lockfile'
+        elif [ -f "$dir/bun.lock" ] || [ -f "$dir/bun.lockb" ]; then SETUP_CMD='bun install --frozen-lockfile'
+        elif [ -f "$dir/yarn.lock" ]; then SETUP_CMD='yarn install'
+        elif [ -f "$dir/package-lock.json" ]; then SETUP_CMD='npm ci'
+        fi
+        if [ -n "$SETUP_CMD" ]; then SETUP_DIR="$dir"; return 0; fi
+        case "$dir" in "$wt"/*) dir="$(dirname "$dir")" ;; *) break ;; esac
+    done
+    # No lockfile: install without writing one, so it never shows up as a design change.
+    SETUP_CMD='npm install --no-package-lock'; SETUP_DIR="$(sget .project)"
+}
+
+# Runs the setup command in the new worktree, its output shown in the popup.
+# On failure sets SETUP_ERR and returns 1.
+install_design_deps() {
+    find_design_setup
+    echo "  Installing dependencies: $SETUP_CMD  ($SETUP_DIR)"
+    log "setup: $SETUP_CMD in $SETUP_DIR"
+    (cd "$SETUP_DIR" && eval "$SETUP_CMD") && return 0
+    SETUP_ERR="Setup failed ($SETUP_CMD) in $SETUP_DIR. Set your own command with: git config design-viewer.setup \"<command>\""
+    return 1
 }
 
 design_change_count() { git -C "$(sget .worktree)" status --porcelain 2>/dev/null | grep -c .; }
@@ -260,8 +267,9 @@ merge_design_branch() {
     return 1
 }
 
-# Removes the node_modules symlinks first (never the original folders), then the worktree and,
-# with "delete", the branch. Request notes are kept in the original project's .design-notes/<stamp>.
+# Removes the worktree (its node_modules with it) and, with "delete", the branch. Worktrees made
+# by versions before 0.5 may have a node_modules symlink: that is removed first (never the
+# original folder). Request notes are kept in the original project's .design-notes/<stamp>.
 remove_design_worktree() {
     local top wt project original branch notes keep j parent i err=''
     top="$(sget .top)"; wt="$(sget .worktree)"; project="$(sget .project)"
@@ -277,6 +285,9 @@ remove_design_worktree() {
     for i in 1 2 3 4 5; do
         err="$(git -C "$top" worktree remove --force "$wt" 2>&1)" && break
         [ -e "$wt" ] || break
+        # git may delete the files yet not the folder; it then no longer knows the worktree,
+        # so a retry would fail. Finish the folder here instead.
+        if ! git -C "$top" worktree list --porcelain | grep -qxF "worktree $wt"; then rm -rf "$wt"; break; fi
         sleep 2   # dev server / editor may still hold files
     done
     if [ -e "$wt" ]; then echo "Could not remove the worktree: $err" >&2; return 1; fi
@@ -461,6 +472,14 @@ start_design() {
             note 'Design viewer failed to start' "$(cat "$STATE_DIR/err")"; return 1
         fi
         where="branch $(jq -r .branch <<<"$session")"
+        write_session "$session"
+        note "Design viewer: $name" "installing dependencies in ${where#branch }"
+        if ! install_design_deps; then
+            # Nothing was done in it yet: take the half-made worktree and branch away again.
+            remove_design_worktree delete >>"$LOG" 2>&1
+            clear_session
+            note 'Design viewer failed to start' "$SETUP_ERR"; return 1
+        fi
     else
         add_design_exclude "$root"
         session="$(jq -n --arg r "$root" '{mode: "direct", original: $r, project: $r}')"
