@@ -8,7 +8,7 @@
 
 id = "design-viewer"
 name = "design-viewer"
-version = "0.5.1"
+version = "0.5.2"
 description = "Point, comment, done: click any element in your running app and a herdr agent edits the exact source line. Vite & Next.js."
 min_herdr_version = "0.9.5"
 platforms = ["windows", "macos", "linux"]

@@ -21,6 +21,12 @@ param(
     [string]$Finish = 'keep'
 )
 $ErrorActionPreference = 'Continue'
+# herdr prints UTF-8 JSON. Read through the console's ANSI code page (949 on Korean Windows), a
+# non-ASCII glyph (sidebar icons from plugins, Korean paths) can swallow the next quote, the JSON
+# no longer parses, and the running design workspace looks absent: stop and switch then leave it
+# (and its ports) running. Child PowerShell jobs share this console and inherit the setting.
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
+$OutputEncoding = New-Object Text.UTF8Encoding $false
 . (Join-Path $PSScriptRoot 'worktree.ps1')
 
 $herdr = if ($env:HERDR_BIN_PATH) { $env:HERDR_BIN_PATH } else { 'herdr' }
