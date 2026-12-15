@@ -290,9 +290,9 @@ node /path/to/herdr-design-viewer/bridge.mjs --project . --target http://localho
   optional build-time tags.
 - One design session at a time. On Windows the viewer always uses port 7000; on macOS / Linux it
   takes the first free port from 7000 up.
-- The design agent runs Claude Code with `--permission-mode auto` on Windows and
-  `--permission-mode acceptEdits` on macOS / Linux: file edits go through without asking; anything
-  that still needs approval is approved in the agent's pane (the page shows "waiting for approval").
+- The design agent runs Claude Code with `--permission-mode auto`: file edits go through without
+  asking; anything that still needs approval is approved in the agent's pane (the page shows
+  "waiting for approval").
   The bridge only accepts comments from the viewer page itself (same origin, JSON), so other sites
   open in your browser can't send instructions to the agent.
 - Tested with Next.js 16 (Turbopack, App Router) and Vite 8. Next's webpack mode and the Pages

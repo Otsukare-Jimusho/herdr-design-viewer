@@ -112,7 +112,9 @@ function Get-WorkspaceProcesses($workspaces) {
             if ($c -and $c.CreationDate -ge $p.CreationDate) { $todo.Enqueue($c) }
         }
     }
-    return $found
+    # Never this script or the process that started it (design.cmd run from a design pane).
+    $me = @([int]$PID, [int](Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId)
+    return @($found | Where-Object { $me -notcontains [int]$_.ProcessId })
 }
 
 # Closing a pane ends its shell, but on Windows the dev server and bridge it started can outlive

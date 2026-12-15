@@ -332,6 +332,55 @@ open_viewer() {
 
 close_viewer() { pkill -f -- "--user-data-dir=$CHROME_PROFILE" 2>/dev/null; }
 
+# Every process started under the given workspaces' panes (shells and their descendants: npm,
+# next / vite, the bridge), one "pid<TAB>start time" per line, so a reused PID is never taken
+# for one of them. This script and its parents are left out.
+workspace_processes() {  # workspace ids...
+    local id pane shells='' table
+    for id in "$@"; do
+        for pane in $("$HERDR" pane list --workspace "$id" 2>/dev/null | jq -r '.result.panes[]?.pane_id' 2>/dev/null); do
+            shells="$shells $("$HERDR" pane process-info --pane "$pane" 2>/dev/null | jq -r '.result.process_info.shell_pid // empty' 2>/dev/null)"
+        done
+    done
+    [ -n "${shells// /}" ] || return 0
+    table="$(ps -A -o pid= -o ppid= 2>/dev/null)" || return 0
+    awk -v roots="$shells" -v self="$$" -v parent="$PPID" '
+        { kids[$2] = kids[$2] " " $1 }
+        END {
+            n = split(roots, todo, " ")
+            for (i = 1; i <= n; i++) {
+                p = todo[i]
+                if (p == "" || (p in seen)) continue
+                seen[p] = 1
+                if (p != self && p != parent) print p
+                m = split(kids[p], c, " ")
+                for (j = 1; j <= m; j++) todo[++n] = c[j]
+            }
+        }' <<<"$table" |
+    while read -r pid; do
+        printf '%s\t%s\n' "$pid" "$(ps -o lstart= -p "$pid" 2>/dev/null)"
+    done
+}
+
+# Closing a pane hangs up its shell, but a dev server or bridge that left the shell's process
+# group can outlive it and keep its port. Stop whichever recorded processes are still the same
+# process: wait a moment, then TERM, then KILL.
+stop_leftovers() {  # output of workspace_processes
+    [ -n "$1" ] || return 0
+    local i pid started left
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        left=''
+        while IFS="$(printf '\t')" read -r pid started; do
+            [ -n "$pid" ] && [ -n "$started" ] || continue
+            [ "$(ps -o lstart= -p "$pid" 2>/dev/null)" = "$started" ] && left="$left $pid"
+        done <<<"$1"
+        [ -n "$left" ] || return 0
+        if [ $i -eq 4 ]; then log "stopping leftover process(es):$left"; kill $left 2>/dev/null; fi
+        if [ $i -eq 8 ]; then kill -9 $left 2>/dev/null; fi
+        sleep 0.5
+    done
+}
+
 port_busy() {
     if command -v lsof >/dev/null; then lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
     else (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; fi
@@ -377,14 +426,14 @@ start_workspace() {  # project
     role+='Each request gives the absolute path of its notes file: open that path directly with Read and never search for it. '
     role+='Each item names a source file:line:col, the element, its computed styles and the requested change. '
     role+='Change only presentation code (markup, classes, styles) unless a request clearly needs more. '
-    role+='Make every file change with the Edit or Write tool, never with shell commands (cat, sed, echo, heredocs): edits are auto-approved, shell commands stop and wait for the user. '
+    role+='Make every file change with the Edit or Write tool, never with shell commands (cat, sed, echo, heredocs): shell commands may stop and wait for the user. '
     role+='The dev server is already running with hot reload, so never start or restart it. Reply with a one or two line summary.'
     # A fresh pane's shell may still be loading (zsh + nvm takes a moment): herdr then answers
     # agent_pane_busy, so retry for a while before giving up.
     local try res
     for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         res="$("$HERDR" agent start "$LABEL" --kind claude --pane "$agent_pane" --timeout 60000 -- \
-            --permission-mode acceptEdits --append-system-prompt "$role" 2>&1)" && break
+            --permission-mode auto --append-system-prompt "$role" 2>&1)" && break
         grep -q agent_pane_busy <<<"$res" || break
         sleep 1
     done
@@ -411,10 +460,12 @@ start_workspace() {  # project
 
 # ---------------- start / stop ----------------
 stop_design() {  # finish
-    local how="$1" ids n=0 id mode branch msg into r err
+    local how="$1" ids n=0 id mode branch msg into r err procs
     ids="$(design_workspaces)"
+    procs="$(workspace_processes $ids)"
     for id in $ids; do "$HERDR" workspace close "$id" >/dev/null 2>&1; n=$((n + 1)); done
     close_viewer
+    stop_leftovers "$procs"
     mode="$(sget .mode)"
     if [ "$mode" != branch ]; then
         clear_session
@@ -557,6 +608,15 @@ invoke_pick() {
     if is_running; then
         current="$(sget .project)"; [ -n "$current" ] || current="$(running_project)"
         [ -n "$current" ] || current='(unknown project)'
+        # The numbers switch projects, so leave out the one that is already running.
+        local kept=() r orig
+        orig="$(sget .original)"
+        for r in "${RECENT[@]+"${RECENT[@]}"}"; do
+            if [ "${r%/}" = "${current%/}" ]; then continue; fi
+            if [ -n "$orig" ] && [ "${r%/}" = "${orig%/}" ]; then continue; fi
+            kept+=("$r")
+        done
+        RECENT=("${kept[@]+"${kept[@]}"}")
     fi
     mode="$(sget .mode)"
 
