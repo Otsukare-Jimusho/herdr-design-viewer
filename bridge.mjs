@@ -11,6 +11,7 @@
 //                        [--agent design] [--project .] [--dry-run]
 import http from 'node:http'
 import net from 'node:net'
+import dns from 'node:dns/promises'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -26,6 +27,39 @@ const NOTES_DIR = path.join(PROJECT, '.design-notes')
 const DRY_RUN = Boolean(args['dry-run'])
 const OVERLAY = path.join(here, 'overlay.js')
 const INJECT = '<script src="/__dv/overlay.js" defer></script>'
+
+// ---------------- upstream address ----------------
+// "localhost" resolves to both ::1 and 127.0.0.1, and Node falls back from one to the other
+// on every connection. Another program can hold the other address on the same port (VS Code's
+// port forwarding listens on 127.0.0.1:3000, 3001, ...), so while the dev server restarts or
+// after it binds only one family, requests silently reach that other program and the viewer
+// shows a different app. Pin the address the dev server answered on first, in the system's
+// own lookup order; until then (or if nothing answers) connect by name as before.
+let upstreamHost = TARGET.hostname
+async function pinUpstream() {
+  if (TARGET.hostname !== 'localhost') return
+  let addrs
+  try { addrs = await dns.lookup('localhost', { all: true, verbatim: true }) } catch { return }
+  for (let tries = 0; tries < 30; tries++) {
+    for (const { address } of addrs) {
+      if (await canConnect(address, Number(TARGET.port))) {
+        upstreamHost = address
+        log(`dev server address: ${address.includes(':') ? `[${address}]` : address}:${TARGET.port}`)
+        return
+      }
+    }
+    await sleep(1000)
+  }
+}
+function canConnect(host, port) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port })
+    const done = (ok) => { s.destroy(); resolve(ok) }
+    s.setTimeout(1000, () => done(false))
+    s.once('connect', () => done(true))
+    s.once('error', () => done(false))
+  })
+}
 
 // ---------------- request queue ----------------
 const queue = []
@@ -236,7 +270,7 @@ function proxy(req, res) {
   const headers = { ...req.headers, host: TARGET.host }
   delete headers['accept-encoding'] // keep HTML uncompressed so we can inject
   const upstream = http.request(
-    { hostname: TARGET.hostname, port: TARGET.port, path: req.url, method: req.method, headers },
+    { hostname: upstreamHost, port: TARGET.port, path: req.url, method: req.method, headers },
     (up) => {
       const type = up.headers['content-type'] || ''
       if (!type.includes('text/html')) {
@@ -265,7 +299,7 @@ function proxy(req, res) {
 
 // WebSocket passthrough (Vite HMR).
 server.on('upgrade', (req, socket, head) => {
-  const up = net.connect(Number(TARGET.port), TARGET.hostname, () => {
+  const up = net.connect(Number(TARGET.port), upstreamHost, () => {
     const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`]
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
       const [k, v] = [req.rawHeaders[i], req.rawHeaders[i + 1]]
@@ -282,6 +316,7 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, '127.0.0.1', () => {
   log(`http://localhost:${PORT}  →  ${TARGET.href}`)
   log(`agent: ${AGENT}${DRY_RUN ? ' (dry-run)' : ''}   notes: ${NOTES_DIR}`)
+  pinUpstream()
 })
 
 // ---------------- utils ----------------

@@ -79,6 +79,63 @@ function Get-DesignWorkspaces {
     return @(($out | ConvertFrom-Json).result.workspaces | Where-Object { $_.label -eq $Label })
 }
 
+# Every process started under the given workspaces' panes (shells and their descendants: npm,
+# next / vite, the bridge), with start times so a reused PID is never mistaken for one of them.
+function Get-WorkspaceProcesses($workspaces) {
+    $shells = @()
+    foreach ($w in $workspaces) {
+        $out = & $herdr pane list --workspace $w.workspace_id 2>$null | Out-String
+        if (-not $out.Trim()) { continue }
+        foreach ($p in ($out | ConvertFrom-Json).result.panes) {
+            $info = & $herdr pane process-info --pane $p.pane_id 2>$null | Out-String
+            if ($info.Trim()) { $shells += [int]($info | ConvertFrom-Json).result.process_info.shell_pid }
+        }
+    }
+    if (-not $shells) { return @() }
+    $all = @(Get-CimInstance Win32_Process)
+    $kids = @{}
+    foreach ($p in $all) { $kids[[int]$p.ParentProcessId] += @($p) }
+    $found = @(); $todo = New-Object Collections.Queue
+    foreach ($p in $all) { if ($shells -contains [int]$p.ProcessId) { $todo.Enqueue($p) } }
+    while ($todo.Count) {
+        $p = $todo.Dequeue()
+        if ($found | Where-Object { $_.ProcessId -eq $p.ProcessId }) { continue }
+        $found += $p
+        foreach ($c in @($kids[[int]$p.ProcessId])) {
+            # A child is created after its parent; an older "child" is a reused parent PID.
+            if ($c -and $c.CreationDate -ge $p.CreationDate) { $todo.Enqueue($c) }
+        }
+    }
+    return $found
+}
+
+# Closing a pane ends its shell, but on Windows the dev server and bridge it started can outlive
+# it and keep their ports. Stop whichever of the recorded processes are still the same process.
+function Stop-Leftovers($procs) {
+    if (-not $procs) { return }
+    for ($i = 0; $i -lt 10; $i++) {
+        $left = @($procs | Where-Object {
+            $now = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+            $now -and [Math]::Abs(($now.StartTime - $_.CreationDate).TotalSeconds) -lt 2
+        })
+        if (-not $left) { return }
+        if ($i -ge 3) {  # give them a moment to exit on their own first
+            Write-Log "stopping $($left.Count) leftover process(es): $(($left | ForEach-Object { "$($_.ProcessId) $($_.Name)" }) -join ', ')"
+            $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+function Wait-PortFree([int]$port, [int]$seconds = 10) {
+    for ($i = 0; $i -lt $seconds * 2; $i++) {
+        if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Log "port $port is still in use"
+    return $false
+}
+
 function Get-ViewerChrome {
     Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
         Where-Object { $_.CommandLine -match 'design-viewer-chrome' }
@@ -115,8 +172,11 @@ function Find-ProjectRoot([string]$dir) {
 # ---------------- start / stop ----------------
 function Stop-Design([string]$how = 'keep') {
     $ws = @(Get-DesignWorkspaces)
+    $procs = Get-WorkspaceProcesses $ws
     foreach ($w in $ws) { & $herdr workspace close $w.workspace_id *> $null }
     Get-ViewerChrome | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Leftovers $procs
+    Wait-PortFree 7000 | Out-Null
     $s = Get-Session
     Set-Session $null
     if (-not $s -or $s.mode -ne 'branch') {
@@ -267,6 +327,11 @@ function Invoke-Pick {
     $running = @(Get-DesignWorkspaces).Count -gt 0
     $s = Get-Session
     $current = if ($running) { if ($s) { $s.project } else { Get-RunningProject } } else { $null }
+    if ($current) {
+        # The numbers switch projects, so leave out the one that is already running.
+        $same = @($current, $(if ($s) { $s.original })) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
+        $script:recent = @($recent | Where-Object { $same -notcontains $_.TrimEnd('\') })
+    }
 
     Write-Host ''
     Write-Host '  🎯 Design viewer'
